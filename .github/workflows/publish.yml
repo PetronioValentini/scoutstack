@@ -1,0 +1,50 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    name: Build, verify wheel, and publish to PyPI
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/scoutstack
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Run verification suite before release
+        run: |
+          uv sync --frozen --python 3.12
+          uv run --python 3.12 ruff check .
+          uv run --python 3.12 mypy
+          uv run --python 3.12 pytest -v
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke test built wheel in isolated venv
+        run: |
+          uv venv /tmp/scoutstack-release-smoke --python 3.12
+          uv pip install --python /tmp/scoutstack-release-smoke/bin/python dist/*.whl
+          /tmp/scoutstack-release-smoke/bin/scoutstack --version
+          /tmp/scoutstack-release-smoke/bin/scoutstack doctor --no-gpu --json
+          /tmp/scoutstack-release-smoke/bin/python -c "from scoutstack.server import _resolve_skills_dir; d = _resolve_skills_dir(); assert 'site-packages' in str(d); assert (d / 'scoutstack-radar' / 'SKILL.md').is_file(); assert (d / 'scoutstack-architect' / 'SKILL.md').is_file()"
+
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1
