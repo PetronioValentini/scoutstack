@@ -47,4 +47,5 @@ Synthesize cross-creator consensus + objective repository audits into four secti
 - **If `search_youtube_radar` fails or returns 0 videos:** do NOT retry in a loop — proceed directly with `discover_and_audit_tools(query=..., include_github_search=True, ...)` and tell the user YouTube discovery was skipped.
 - **If `warnings` reports a rate limit (e.g. HTTP 403/429 on GitHub):** surface the warning clearly to the user (mentioning `GITHUB_TOKEN` / `HF_TOKEN`) and deliver the best report possible from available sources and cache.
 - Never fabricate repository stats, licenses, or timestamps; cite only fields returned by ScoutStack tools.
+- Prefer current, non-deprecated releases (`latest_release` verified live) and flag deprecated runtimes, libraries, or CI actions to be upgraded at the root rather than silencing warnings.
 - If a candidate is missing license info, explicitly flag it as a manual check before production use.

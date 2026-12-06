@@ -15,6 +15,7 @@ This protocol is **100% domain-agnostic and tool-neutral** — adapt every layer
 3. **Always offer curated options + open-ended choice:** When your host client provides a multiple-choice question tool (e.g., `ask_question`, `AskUserQuestion`), use it; otherwise present numbered choices with an explicit *"Or specify your own"* option. Put your recommended option first with a 1-line rationale.
 4. **Never anchor on stale defaults — ground every option in live data:** Derive concrete framework, library, model, API, and MCP recommendations from live ScoutStack tool results (`inspect_project_profile`, `search_youtube_radar`, `discover_and_audit_tools`, `discover_mcp_integrations`) rather than memorized examples.
 5. **Strict opt-in consent:** Never install binaries, packages, or third-party MCP servers silently. Always display trust signals (Official MCP Registry vs. community GitHub, stars, license, required API keys) and wait for explicit user approval.
+6. **Current, non-deprecated versions only:** Never pin stale versions of dependencies, runtimes, or CI/CD actions from memory, and never silence deprecation warnings — verify the latest maintained release (`latest_release` / live registry) and fix deprecation warnings at the root.
 
 ---
 
