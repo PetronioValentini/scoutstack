@@ -1,12 +1,10 @@
 # ScoutStack
 
 [![CI](https://github.com/PetronioValentini/scoutstack/actions/workflows/ci.yml/badge.svg)](https://github.com/PetronioValentini/scoutstack/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/scoutstack.svg)](https://pypi.org/project/scoutstack/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![FastMCP 4](https://img.shields.io/badge/FastMCP-4.2%2B-0f172a)](https://gofastmcp.com/)
-<!-- Uncomment once published on PyPI:
-[![PyPI version](https://img.shields.io/pypi/v/scoutstack.svg)](https://pypi.org/project/scoutstack/)
--->
 <!-- Uncomment once your Buy Me a Coffee page is live:
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/YOUR_HANDLE)
 -->
@@ -25,44 +23,25 @@ Built with **Python**, **FastMCP 4.2+** (*Skills over MCP* + *MCP 2.0 Background
 Paste this prompt into **Antigravity**, **Claude Code**, **Cursor**, or **Codex**:
 
 ```text
-Configure the ScoutStack MCP server (`uvx --from git+https://github.com/PetronioValentini/scoutstack scoutstack`) in my MCP settings, run `uvx --from git+https://github.com/PetronioValentini/scoutstack scoutstack install-skills --target all` to install its Agent Skills, and run `scoutstack doctor` to verify my machine profile.
+Configure the ScoutStack MCP server (`uvx scoutstack`) in my MCP settings, run `uvx scoutstack install-skills --target all` to install its Agent Skills, and run `uvx scoutstack doctor` to verify my machine profile.
 ```
 
 ### Option B — One-Line CLI Setup
 
 ```bash
 # 1. Verify your machine profile (RAM, GPU/VRAM, CUDA, workspace stack)
-uvx --from git+https://github.com/PetronioValentini/scoutstack scoutstack doctor
+uvx scoutstack doctor
 
 # 2. Install both bundled Agent Skills (scoutstack-radar + scoutstack-architect)
-uvx --from git+https://github.com/PetronioValentini/scoutstack scoutstack install-skills --target all
+uvx scoutstack install-skills --target all
 # Or via the Agent Skills CLI:
 npx skills add PetronioValentini/scoutstack
 
 # 3. Register MCP server in Claude Code (one-liner)
-claude mcp add scoutstack -- uvx --from git+https://github.com/PetronioValentini/scoutstack scoutstack
+claude mcp add scoutstack -- uvx scoutstack
 ```
 
 ### Option C — Manual MCP JSON Config (Cursor, Antigravity, Claude Desktop, Windsurf)
-
-**From GitHub (available now):**
-
-```json
-{
-  "mcpServers": {
-    "scoutstack": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/PetronioValentini/scoutstack",
-        "scoutstack"
-      ]
-    }
-  }
-}
-```
-
-**From PyPI (once published):**
 
 ```json
 {
@@ -75,6 +54,8 @@ claude mcp add scoutstack -- uvx --from git+https://github.com/PetronioValentini
 }
 ```
 
+*(To run the bleeding-edge `main` branch directly from GitHub instead of PyPI, use `"args": ["--from", "git+https://github.com/PetronioValentini/scoutstack", "scoutstack"]`.)*
+
 ### Optional Gemini Upgrade (Pre-Digestion + Visual Benchmark Inspection)
 
 `google-genai` is kept as an optional extra (`scoutstack[gemini]`) so default `uvx` startup stays lean:
@@ -84,13 +65,7 @@ claude mcp add scoutstack -- uvx --from git+https://github.com/PetronioValentini
   "mcpServers": {
     "scoutstack": {
       "command": "uvx",
-      "args": [
-        "--with",
-        "google-genai",
-        "--from",
-        "git+https://github.com/PetronioValentini/scoutstack",
-        "scoutstack"
-      ],
+      "args": ["--with", "google-genai", "scoutstack"],
       "env": {
         "GEMINI_API_KEY": "your-gemini-api-key"
       }
@@ -198,7 +173,7 @@ src/scoutstack/
 
 ---
 
-## Development & Demo Recording
+## Development
 
 ```bash
 # Sync dependencies (including dev tools & optional gemini extra)
@@ -214,7 +189,7 @@ uv build --wheel
 uv run scoutstack doctor
 ```
 
-To regenerate a crisp terminal demo GIF using [Charmbracelet VHS](https://github.com/charmbracelet/vhs):
+To record a terminal demo GIF from the included [Charmbracelet VHS](https://github.com/charmbracelet/vhs) script (`assets/demo.tape`):
 
 ```bash
 vhs assets/demo.tape
