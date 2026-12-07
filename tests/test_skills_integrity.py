@@ -53,9 +53,9 @@ def test_skills_and_scoring_have_valid_frontmatter_and_no_anchoring_bias() -> No
 
         lower_body = content.lower()
         for forbidden in _ANCHORED_PRODUCT_NAMES:
-            assert not re.search(rf"(?:^|[^a-z0-9]){re.escape(forbidden)}(?:$|[^a-z0-9])", lower_body), (
-                f"Anchored tool name {forbidden!r} found in {skill_dir.name}/SKILL.md"
-            )
+            assert not re.search(
+                rf"(?:^|[^a-z0-9]){re.escape(forbidden)}(?:$|[^a-z0-9])", lower_body
+            ), f"Anchored tool name {forbidden!r} found in {skill_dir.name}/SKILL.md"
 
     scoring_text = SCORING_FILE.read_text(encoding="utf-8").lower()
     assert "google colab" not in scoring_text

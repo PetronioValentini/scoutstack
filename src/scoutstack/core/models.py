@@ -75,6 +75,7 @@ class YouTubeRadarResult(BaseModel):
     videos: list[VideoCandidate] = Field(default_factory=list)
     top_links: list[ExtractedLink] = Field(default_factory=list)
     cached: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class TranscriptSnippet(BaseModel):
@@ -190,6 +191,8 @@ class ToolCandidateAudit(BaseModel):
     topics: list[str] = Field(default_factory=list)
     runtime_requirements: list[str] = Field(default_factory=list)
     hardware_notes: list[str] = Field(default_factory=list)
+    estimated_vram_gb: float | None = None
+    quantized_vram_gb: float | None = None
     mentioned_in_videos: list[str] = Field(default_factory=list)
     compatibility: CompatibilityCheck
 
@@ -316,3 +319,42 @@ class BlueprintResult(BaseModel):
     markdown: str
     mcp_servers_json: dict[str, object]
     saved_path: str | None = None
+
+
+class DoctorProjectSummary(BaseModel):
+    """Workspace summary included in `scoutstack doctor` diagnostics."""
+
+    root_path: str
+    languages: list[str] = Field(default_factory=list)
+    runtime_versions: dict[str, str] = Field(default_factory=dict)
+    project_license: str | None = None
+    installed_tools: dict[str, str] = Field(default_factory=dict)
+
+
+class DoctorCacheSummary(BaseModel):
+    """Local SQLite cache summary for `scoutstack doctor`."""
+
+    db_path: str
+    stats: dict[str, int] = Field(default_factory=dict)
+
+
+class DoctorUpgradesSummary(BaseModel):
+    """Status of optional API key and SDK upgrades."""
+
+    gemini_api_key_set: bool = False
+    gemini_sdk_installed: bool = False
+    gemini_ready: bool = False
+    github_token_set: bool = False
+    hf_token_set: bool = False
+
+
+class DoctorReport(BaseModel):
+    """Typed diagnostic report returned by `scoutstack doctor`."""
+
+    version: str
+    bundled_skills: list[str] = Field(default_factory=list)
+    skills_dir: str
+    project: DoctorProjectSummary
+    hardware: HardwareInfo
+    cache: DoctorCacheSummary
+    optional_upgrades: DoctorUpgradesSummary

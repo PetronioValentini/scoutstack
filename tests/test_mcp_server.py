@@ -11,6 +11,7 @@ import pytest
 import respx
 from fastmcp import Client
 
+from scoutstack import __version__
 from scoutstack.core.config import Settings
 from scoutstack.core.providers import youtube as yt_mod
 from scoutstack.server import create_server
@@ -22,6 +23,7 @@ async def test_fastmcp_server_exposes_tools_tasks_status_and_skills(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = create_server(Settings(cache_db_path=tmp_path / "mcp-test.db"))
+    assert server.version == __version__
 
     # Mock transcript fetch and GitHub search for task=True tool verification
     def fake_fetch(video_id: str, langs: list[str]) -> tuple[str, list[Any]]:

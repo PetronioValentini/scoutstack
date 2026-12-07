@@ -137,3 +137,50 @@ def test_compose_blueprint_renders_markdown_mermaid_json_and_saves(tmp_path: Pat
     rendered = compose_blueprint(pipe_bp).markdown
     assert r"Engine \| Pro" in rendered
     assert r"Fast \| Lightweight Multiline" in rendered
+
+    # Unsafe URL schemes stripped; valid URLs with parens escaped; empty edge labels omitted
+    edge_bp = ArchitectureBlueprint(
+        project_name="SanitizeTest",
+        goal="Verify URL and Mermaid edge sanitization",
+        stack_decisions=[
+            StackLayerDecision(
+                layer="BadLink",
+                choice="Evil",
+                rationale="Should drop javascript scheme",
+                source_url="javascript:alert(1)",
+            ),
+            StackLayerDecision(
+                layer="GoodLink",
+                choice="Wiki",
+                rationale="Should escape parens",
+                source_url="https://en.wikipedia.org/wiki/Rust_(programming_language)",
+            ),
+        ],
+        workflows=[
+            WorkflowPipeline(
+                name="Flow",
+                description="Test empty edge",
+                stages=[
+                    WorkflowStage(
+                        order=1,
+                        name="A",
+                        input_artifact="In",
+                        output_artifact="Mid",
+                        primary_tool="T1",
+                    ),
+                    WorkflowStage(
+                        order=2,
+                        name="B",
+                        input_artifact="",
+                        output_artifact="Out",
+                        primary_tool="T2",
+                    ),
+                ],
+            )
+        ],
+    )
+    sanitized_md = compose_blueprint(edge_bp).markdown
+    assert "javascript:" not in sanitized_md
+    assert "https://en.wikipedia.org/wiki/Rust_%28programming_language%29" in sanitized_md
+    assert "S1 --> S2" in sanitized_md
+    assert '-->|""|' not in sanitized_md

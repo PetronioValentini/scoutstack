@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -12,7 +12,7 @@ from scoutstack.core.cache import LocalCache
 from scoutstack.core.config import USER_AGENT, Settings
 from scoutstack.core.http import get_with_retry
 from scoutstack.core.models import McpDiscoveryReport, McpIntegrationCandidate
-from scoutstack.core.providers.github import _github_headers, normalize_github_repo_id
+from scoutstack.core.providers.github import github_headers, normalize_github_repo_id
 
 _MCP_REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers"
 _GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
@@ -42,7 +42,7 @@ def _parse_registry_entry(
     elif isinstance(repo_obj, str):
         repo_url = repo_obj.strip()
 
-    transport: Any = "unknown"
+    transport: Literal["stdio", "http", "sse", "unknown"] = "unknown"
     install_hint: str | None = None
     required_envs: list[str] = []
 
@@ -56,10 +56,12 @@ def _parse_registry_entry(
             pkg_transport = pkg.get("transport")
             if isinstance(pkg_transport, dict):
                 t_type = str(pkg_transport.get("type") or "").lower()
-                if t_type in {"stdio", "http", "sse"}:
-                    transport = t_type
-                elif t_type == "streamable-http":
+                if t_type == "stdio":
+                    transport = "stdio"
+                elif t_type in {"http", "streamable-http"}:
                     transport = "http"
+                elif t_type == "sse":
+                    transport = "sse"
 
             if identifier and not install_hint:
                 if reg_type == "pypi":
@@ -134,7 +136,7 @@ async def _search_official_registry(
     warnings: list[str],
 ) -> list[McpIntegrationCandidate]:
     cleaned = tool_query.strip()
-    if len(cleaned) < 3:
+    if len(cleaned) < 2:
         return []
     try:
         resp = await get_with_retry(
@@ -144,7 +146,9 @@ async def _search_official_registry(
             headers={"Accept": "application/json", "User-Agent": USER_AGENT},
         )
         if resp.status_code != 200:
-            warnings.append(f"Official MCP Registry returned HTTP {resp.status_code} for '{cleaned}'.")
+            warnings.append(
+                f"Official MCP Registry returned HTTP {resp.status_code} for '{cleaned}'."
+            )
             return []
         payload = resp.json()
         raw_servers = payload.get("servers") if isinstance(payload, dict) else []
@@ -187,7 +191,7 @@ async def _search_github_mcp_servers(
                 "order": "desc",
                 "per_page": max(1, min(15, limit)),
             },
-            headers=_github_headers(settings),
+            headers=github_headers(settings),
         )
         if resp.status_code in {403, 429}:
             warnings.append(
@@ -320,7 +324,9 @@ async def discover_mcp_servers_for_tools(
             tool_warnings: list[str] = []
             async with sem:
                 reg_hits, gh_hits = await asyncio.gather(
-                    _search_official_registry(tool_name, client=client, limit=clamped_limit, warnings=tool_warnings),
+                    _search_official_registry(
+                        tool_name, client=client, limit=clamped_limit, warnings=tool_warnings
+                    ),
                     _search_github_mcp_servers(
                         tool_name,
                         settings=settings,

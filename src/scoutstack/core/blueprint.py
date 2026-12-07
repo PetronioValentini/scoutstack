@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 from scoutstack.core.models import (
     ArchitectureBlueprint,
@@ -19,6 +20,17 @@ def _sanitize_mermaid_label(text: str) -> str:
 
 def _escape_md_cell(text: str) -> str:
     return re.sub(r"[\r\n]+", " ", text).replace("|", "\\|").strip()
+
+
+def _safe_md_url(url: str | None) -> str | None:
+    """Validate http(s) scheme and escape Markdown link delimiters."""
+    if not url:
+        return None
+    cleaned = re.sub(r"[\r\n\t ]+", "", url.strip())
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return cleaned.replace("(", "%28").replace(")", "%29").replace("|", "%7C")
 
 
 def build_mcp_servers_json(recommended_mcps: list[RecommendedMcpConfig]) -> dict[str, object]:
@@ -70,9 +82,14 @@ def render_blueprint_markdown(
         )
         for dec in blueprint.stack_decisions:
             safe_choice = _escape_md_cell(dec.choice)
-            choice_cell = f"[{safe_choice}]({dec.source_url})" if dec.source_url else safe_choice
+            safe_url = _safe_md_url(dec.source_url)
+            choice_cell = f"[{safe_choice}]({safe_url})" if safe_url else safe_choice
             lic = _escape_md_cell(dec.license_spdx) if dec.license_spdx else "—"
-            alts = _escape_md_cell(", ".join(dec.alternatives_considered)) if dec.alternatives_considered else "—"
+            alts = (
+                _escape_md_cell(", ".join(dec.alternatives_considered))
+                if dec.alternatives_considered
+                else "—"
+            )
             lines.append(
                 f"| {_escape_md_cell(dec.layer)} | {choice_cell} | {lic} | "
                 f"{_escape_md_cell(dec.rationale)} | {alts} |"
@@ -93,7 +110,10 @@ def render_blueprint_markdown(
                     if idx > 0:
                         prev_id = f"S{idx}"
                         edge_label = _sanitize_mermaid_label(st.input_artifact)
-                        lines.append(f'    {prev_id} -->|"{edge_label}"| {node_id}')
+                        if edge_label:
+                            lines.append(f'    {prev_id} -->|"{edge_label}"| {node_id}')
+                        else:
+                            lines.append(f"    {prev_id} --> {node_id}")
                 lines.append("```")
                 lines.extend(
                     [
@@ -124,8 +144,9 @@ def render_blueprint_markdown(
         )
         for cfg in blueprint.recommended_mcps:
             src_parts = []
-            if cfg.repo_url:
-                src_parts.append(f"[Repository]({cfg.repo_url})")
+            safe_repo_url = _safe_md_url(cfg.repo_url)
+            if safe_repo_url:
+                src_parts.append(f"[Repository]({safe_repo_url})")
             if cfg.trust_note:
                 src_parts.append(_escape_md_cell(cfg.trust_note))
             src_cell = " — ".join(src_parts) if src_parts else "—"
@@ -169,7 +190,9 @@ def compose_blueprint(
             raise ValueError("workspace_root is required when saving a blueprint to disk.")
         root = Path(workspace_root).expanduser().resolve()
         candidate = Path(save_to_path).expanduser()
-        out_path = (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+        out_path = (
+            (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+        )
         if not out_path.is_relative_to(root):
             raise ValueError(f"Refusing to write outside workspace_root ({root}): {out_path}")
         if out_path.suffix.lower() not in {".md", ".markdown"}:
@@ -177,7 +200,9 @@ def compose_blueprint(
                 f"Blueprint output path must end with '.md' or '.markdown', got: {out_path.name!r}"
             )
         if out_path.exists() and not overwrite:
-            raise FileExistsError(f"Refusing to overwrite existing file without overwrite=True: {out_path}")
+            raise FileExistsError(
+                f"Refusing to overwrite existing file without overwrite=True: {out_path}"
+            )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(markdown, encoding="utf-8")
         saved_str = str(out_path)

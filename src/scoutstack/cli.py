@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import shutil
@@ -11,6 +12,12 @@ from pathlib import Path
 
 from scoutstack import __version__
 from scoutstack.core.config import load_settings
+from scoutstack.core.models import (
+    DoctorCacheSummary,
+    DoctorProjectSummary,
+    DoctorReport,
+    DoctorUpgradesSummary,
+)
 from scoutstack.core.radar import ScoutStackService
 from scoutstack.server import _resolve_skills_dir, create_server
 
@@ -34,7 +41,9 @@ def install_skills(
     if not source_root.is_dir():
         raise FileNotFoundError(f"Bundled skills directory not found: {source_root}")
 
-    skill_dirs = sorted(p for p in source_root.iterdir() if p.is_dir() and (p / "SKILL.md").is_file())
+    skill_dirs = sorted(
+        p for p in source_root.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
+    )
     if not skill_dirs:
         raise FileNotFoundError(f"No SKILL.md files found under: {source_root}")
 
@@ -55,7 +64,8 @@ def install_skills(
         for src_skill in skill_dirs:
             dst_skill = dest_root / src_skill.name
             dst_file = dst_skill / "SKILL.md"
-            if dst_file.exists() and not force:
+            existed = dst_file.exists()
+            if existed and not force:
                 actions.append(
                     {
                         "skill": src_skill.name,
@@ -70,13 +80,13 @@ def install_skills(
                 {
                     "skill": src_skill.name,
                     "path": str(dst_file),
-                    "status": "updated" if force else "installed",
+                    "status": "updated" if existed else "installed",
                 }
             )
     return actions
 
 
-def collect_doctor_report(project_path: str = ".", *, probe_gpu: bool = True) -> dict[str, object]:
+def collect_doctor_report(project_path: str = ".", *, probe_gpu: bool = True) -> DoctorReport:
     """Collect local environment, hardware, cache, skills, and upgrade diagnostics."""
     settings = load_settings()
     service = ScoutStackService(settings=settings)
@@ -92,72 +102,66 @@ def collect_doctor_report(project_path: str = ".", *, probe_gpu: bool = True) ->
     except ModuleNotFoundError:
         gemini_sdk_installed = False
 
-    return {
-        "version": __version__,
-        "bundled_skills": bundled_skills,
-        "skills_dir": str(skills_dir),
-        "project": {
-            "root_path": profile.root_path,
-            "languages": profile.languages,
-            "runtime_versions": profile.runtime_versions,
-            "project_license": profile.project_license,
-            "installed_tools": profile.installed_tools,
-        },
-        "hardware": profile.hardware.model_dump(mode="json"),
-        "cache": {
-            "db_path": str(settings.cache_db_path),
-            "stats": service.cache.stats(),
-        },
-        "optional_upgrades": {
-            "gemini_api_key_set": settings.has_gemini,
-            "gemini_sdk_installed": gemini_sdk_installed,
-            "gemini_ready": settings.has_gemini and gemini_sdk_installed,
-            "github_token_set": settings.has_github_token,
-            "hf_token_set": settings.has_hf_token,
-        },
-    }
+    return DoctorReport(
+        version=__version__,
+        bundled_skills=bundled_skills,
+        skills_dir=str(skills_dir),
+        project=DoctorProjectSummary(
+            root_path=profile.root_path,
+            languages=profile.languages,
+            runtime_versions=profile.runtime_versions,
+            project_license=profile.project_license,
+            installed_tools=profile.installed_tools,
+        ),
+        hardware=profile.hardware,
+        cache=DoctorCacheSummary(
+            db_path=str(settings.cache_db_path),
+            stats=service.cache.stats(),
+        ),
+        optional_upgrades=DoctorUpgradesSummary(
+            gemini_api_key_set=settings.has_gemini,
+            gemini_sdk_installed=gemini_sdk_installed,
+            gemini_ready=settings.has_gemini and gemini_sdk_installed,
+            github_token_set=settings.has_github_token,
+            hf_token_set=settings.has_hf_token,
+        ),
+    )
 
 
-def _format_doctor_text(report: dict[str, object]) -> str:
-    hw = report["hardware"]
-    proj = report["project"]
-    cache = report["cache"]
-    upg = report["optional_upgrades"]
-    assert isinstance(hw, dict)
-    assert isinstance(proj, dict)
-    assert isinstance(cache, dict)
-    assert isinstance(upg, dict)
+def _format_doctor_text(report: DoctorReport) -> str:
+    hw = report.hardware
+    proj = report.project
+    cache = report.cache
+    upg = report.optional_upgrades
 
-    gpu_desc = hw.get("gpu_name") or "None detected"
-    if hw.get("vram_gb"):
-        gpu_desc = f"{gpu_desc} ({hw['vram_gb']} GB VRAM"
-        if hw.get("cuda_version"):
-            gpu_desc += f", CUDA {hw['cuda_version']}"
+    gpu_desc = hw.gpu_name or "None detected"
+    if hw.vram_gb is not None:
+        gpu_desc = f"{gpu_desc} ({hw.vram_gb} GB VRAM"
+        if hw.cuda_version:
+            gpu_desc += f", CUDA {hw.cuda_version}"
         gpu_desc += ")"
 
-    skills = report["bundled_skills"]
-    skills_str = ", ".join(skills) if isinstance(skills, list) and skills else "none"
-    langs = proj.get("languages")
-    langs_str = ", ".join(langs) if isinstance(langs, list) and langs else "none detected"
-    cache_stats = cache.get("stats")
-    kv_n = cache_stats.get("kv_entries", 0) if isinstance(cache_stats, dict) else 0
-    tr_n = cache_stats.get("cached_transcripts", 0) if isinstance(cache_stats, dict) else 0
+    ram_desc = f"{hw.ram_gb} GB" if hw.ram_gb is not None else "unknown"
+    skills_str = ", ".join(report.bundled_skills) if report.bundled_skills else "none"
+    langs_str = ", ".join(proj.languages) if proj.languages else "none detected"
+    kv_n = cache.stats.get("kv_entries", 0)
+    tr_n = cache.stats.get("cached_transcripts", 0)
 
     lines = [
-        f"ScoutStack v{report['version']} — Environment Doctor",
+        f"ScoutStack v{report.version} -- Environment Doctor",
         f"  Skills bundled : {skills_str}",
-        f"  OS / Arch      : {hw.get('os_name')} / {hw.get('arch')}",
-        f"  System RAM     : {hw.get('ram_gb') or 'unknown'} GB",
+        f"  OS / Arch      : {hw.os_name} / {hw.arch}",
+        f"  System RAM     : {ram_desc}",
         f"  GPU            : {gpu_desc}",
-        f"  Workspace      : {proj.get('root_path')}",
-        f"  Project Stack  : {langs_str} (license: {proj.get('project_license') or 'unknown'})",
-        f"  SQLite Cache   : {cache.get('db_path')} ({kv_n} kv, {tr_n} transcripts)",
+        f"  Workspace      : {proj.root_path}",
+        f"  Project Stack  : {langs_str} (license: {proj.project_license or 'unknown'})",
+        f"  SQLite Cache   : {cache.db_path} ({kv_n} kv, {tr_n} transcripts)",
         "  Optional Upgrades:",
-        f"    - Gemini     : {'READY' if upg.get('gemini_ready') else 'inactive'} "
-        f"(key={'set' if upg.get('gemini_api_key_set') else 'unset'}, "
-        f"sdk={'installed' if upg.get('gemini_sdk_installed') else 'missing — install scoutstack[gemini]'})",
-        f"    - GITHUB_TOKEN : {'set (5,000 req/h)' if upg.get('github_token_set') else 'unset (60 req/h anonymous)'}",
-        f"    - HF_TOKEN     : {'set' if upg.get('hf_token_set') else 'unset (public API)'}",
+        f"    - Gemini     : {'READY' if upg.gemini_ready else 'inactive'} "
+        f"(key={'set' if upg.gemini_api_key_set else 'unset'}, "
+        f"sdk={'installed' if upg.gemini_sdk_installed else 'missing -- install scoutstack[gemini]'})",
+        f"    - GITHUB_TOKEN : {'set (5,000 req/h)' if upg.github_token_set else 'unset (60 req/h anonymous)'}",
+        f"    - HF_TOKEN     : {'set' if upg.hf_token_set else 'unset (public API)'}",
     ]
     return "\n".join(lines)
 
@@ -244,28 +248,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio_streams() -> None:
+    """Ensure CLI output never crashes with UnicodeEncodeError on legacy Windows codepages."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "install-skills":
-        results = install_skills(
-            target=args.target,
-            global_install=args.global_install,
-            custom_dir=args.custom_dir,
-            force=args.force,
-        )
-        for item in results:
-            print(f"[{item['status']:9s}] {item['skill']} -> {item['path']}")
-        return 0
+    try:
+        if args.command == "install-skills":
+            results = install_skills(
+                target=args.target,
+                global_install=args.global_install,
+                custom_dir=args.custom_dir,
+                force=args.force,
+            )
+            for item in results:
+                print(f"[{item['status']:9s}] {item['skill']} -> {item['path']}")
+            return 0
 
-    if args.command == "doctor":
-        report = collect_doctor_report(args.path, probe_gpu=not args.no_gpu)
-        if args.as_json:
-            print(json.dumps(report, indent=2, ensure_ascii=False))
-        else:
-            print(_format_doctor_text(report))
-        return 0
+        if args.command == "doctor":
+            report = collect_doctor_report(args.path, probe_gpu=not args.no_gpu)
+            if args.as_json:
+                print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+            else:
+                print(_format_doctor_text(report))
+            return 0
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     server = create_server()
     if args.transport == "stdio":

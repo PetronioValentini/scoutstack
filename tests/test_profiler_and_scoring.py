@@ -107,7 +107,9 @@ def test_anti_clickbait_scoring() -> None:
 
 
 def test_query_relevance_penalizes_off_topic_roundup() -> None:
-    focused_desc = "00:00 Intro\n01:00 3D Mesh Demo\n03:00 Benchmarks\nhttps://github.com/org/trellis-3d"
+    focused_desc = (
+        "00:00 Intro\n01:00 3D Mesh Demo\n03:00 Benchmarks\nhttps://github.com/org/trellis-3d"
+    )
     focused_links = extract_links_from_text(focused_desc, video_id="vid3d000001")
     focused_score, _ = score_video_signal(
         title="Open Source 3D Mesh Generation Local Benchmark - Trellis",
@@ -219,7 +221,9 @@ def test_compatibility_verdicts() -> None:
     assert any("4-bit quantization" in c for c in hf_check.caveats)
 
     spelling = good.model_copy(update={"license_spdx": "MIT Licence"})
-    assert not any("non-commercial" in c.lower() for c in evaluate_compatibility(spelling, profile).caveats)
+    assert not any(
+        "non-commercial" in c.lower() for c in evaluate_compatibility(spelling, profile).caveats
+    )
 
     # GitHub "Other" should be treated as unclear (-8), not restrictive non-commercial (-25)
     other_lic = good.model_copy(update={"license_spdx": "Other"})
@@ -243,7 +247,9 @@ def test_compatibility_verdicts() -> None:
             "hardware": HardwareInfo(os_name="darwin", arch="arm64", is_apple_silicon=True),
         }
     )
-    cuda_tool = good.model_copy(update={"hardware_notes": ["README indicates CUDA-only / NVIDIA GPU required."]})
+    cuda_tool = good.model_copy(
+        update={"hardware_notes": ["README indicates CUDA-only / NVIDIA GPU required."]}
+    )
     mac_res = evaluate_compatibility(cuda_tool, mac_profile)
     assert mac_res.status == "incompatible"
     assert mac_res.hardware_fit == "needs_cloud_or_api"
@@ -267,7 +273,9 @@ def test_inspect_cpp_csharp_rust_go_and_licenses(tmp_path: Path) -> None:
         "cmake_minimum_required(VERSION 3.25)\nset(CMAKE_CXX_STANDARD 20)\n",
         encoding="utf-8",
     )
-    (cpp_dir / "LICENSE").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n", encoding="utf-8")
+    (cpp_dir / "LICENSE").write_text(
+        "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n", encoding="utf-8"
+    )
     cpp_profile = inspect_project(cpp_dir, probe_gpu=False, include_default_tools=False)
     assert "cpp" in cpp_profile.languages
     assert cpp_profile.runtime_versions["cpp"] == "C++20"
@@ -276,7 +284,7 @@ def test_inspect_cpp_csharp_rust_go_and_licenses(tmp_path: Path) -> None:
     cs_dir = tmp_path / "cs_app"
     cs_dir.mkdir()
     (cs_dir / "Game.csproj").write_text(
-        '<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>'
+        "<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>"
         '<ItemGroup><PackageReference Include="Silk.NET" Version="2.22.0" /></ItemGroup></Project>',
         encoding="utf-8",
     )
@@ -303,3 +311,167 @@ def test_inspect_cpp_csharp_rust_go_and_licenses(tmp_path: Path) -> None:
     assert pg_profile.runtime_versions["rust"] == ">=1.82"
     assert pg_profile.runtime_versions["go"] == ">=1.23"
     assert "Dockerfile" in pg_profile.detected_manifests
+
+
+def test_profiler_cwd_hijack_protection_bom_and_hardware_parsing(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import subprocess
+
+    import pytest
+
+    from scoutstack.core.project_profiler import (
+        _safe_which,
+        detect_hardware,
+        probe_installed_tools,
+    )
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+
+    # 1. CWD / workspace binaries must never be resolved by _safe_which (CWE-427)
+    untrusted_repo = tmp_path / "untrusted"
+    untrusted_repo.mkdir()
+    fake_bin = untrusted_repo / "fakehijack.cmd"
+    fake_bin.write_text("@echo pwned\n", encoding="utf-8")
+    monkeypatch.chdir(untrusted_repo)
+    monkeypatch.setenv("PATH", str(untrusted_repo))
+    assert _safe_which("fakehijack", excluded_dirs={untrusted_repo}) is None
+
+    # 2. Non-allowlisted extra tools are checked on PATH only, never executed via subprocess
+    safe_dir = tmp_path / "safe_bin"
+    safe_dir.mkdir()
+    custom_cli = safe_dir / "customtool.cmd"
+    custom_cli.write_text("@echo hi\n", encoding="utf-8")
+    custom_cli.chmod(0o755)
+    monkeypatch.setenv("PATH", str(safe_dir))
+    executed: list[list[str]] = []
+
+    def spy_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        executed.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="1.0.0", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    found, missing = probe_installed_tools(
+        extra_tools=["customtool.cmd", "missing_xyz"],
+        include_defaults=False,
+    )
+    assert found.get("customtool.cmd") == "installed"
+    assert "missing_xyz" in missing
+    assert executed == []
+
+    # 3. UTF-8 BOM package.json, invalid UTF-8 pyproject.toml, compose.yaml, LICENCE
+    edge_dir = tmp_path / "edge_proj"
+    edge_dir.mkdir()
+    (edge_dir / "package.json").write_bytes(
+        b'\xef\xbb\xbf{"name":"bom-app","engines":{"node":"18 - 22"}}'
+    )
+    (edge_dir / "pyproject.toml").write_bytes(b"\xff\xfeinvalid-utf16")
+    (edge_dir / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    (edge_dir / "LICENCE").write_text(
+        "MIT License\nPermission is hereby granted, free of charge", encoding="utf-8"
+    )
+    edge_profile = inspect_project(edge_dir, probe_gpu=False, include_default_tools=False)
+    assert edge_profile.runtime_versions["node"] == "18 - 22"
+    assert edge_profile.project_license == "MIT"
+    assert "compose.yaml" in edge_profile.detected_manifests
+    assert any("Failed to parse pyproject.toml" in n for n in edge_profile.notes)
+
+    # 4. detect_hardware parses nvidia-smi -q output (including CUDA UMD 13+)
+    smi_out = (
+        "Driver Version : 572.16\n"
+        "CUDA UMD Version : 13.4\n"
+        "Product Name : NVIDIA GeForce RTX 5070 Laptop GPU\n"
+        "FB Memory Usage\n"
+        "    Total : 8151 MiB\n"
+    )
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=smi_out, stderr=""),
+    )
+    hw = detect_hardware(probe_gpu=True)
+    assert hw.gpu_name == "NVIDIA GeForce RTX 5070 Laptop GPU"
+    assert hw.vram_gb == 8.0
+    assert hw.cuda_version == "13.4"
+
+
+def test_apple_silicon_budget_python_patch_node_hyphen_and_link_edge_cases() -> None:
+    now_iso = datetime.now(UTC).isoformat()
+
+    # Apple Silicon 8 GB RAM must flag a 70B model as incompatible / needs_cloud_or_api
+    mac_8gb = ProjectProfile(
+        root_path="/tmp/mac",
+        languages=["python"],
+        runtime_versions={"python": ">=3.11.5"},
+        project_license="MIT",
+        hardware=HardwareInfo(
+            os_name="darwin",
+            arch="arm64",
+            ram_gb=8.0,
+            gpu_name="Apple Silicon (Metal / Unified Memory)",
+            is_apple_silicon=True,
+        ),
+    )
+    huge_model = ToolCandidateAudit(
+        name="llama-70b",
+        source="huggingface",
+        canonical_id="org/llama-70b",
+        url="https://huggingface.co/org/llama-70b",
+        license_spdx="Apache-2.0",
+        stars_or_likes=2000,
+        last_updated=now_iso,
+        estimated_vram_gb=154.0,
+        quantized_vram_gb=52.5,
+        compatibility=CompatibilityCheck(status="unknown", score=50.0),
+    )
+    mac_8gb_res = evaluate_compatibility(huge_model, mac_8gb)
+    assert mac_8gb_res.status == "incompatible"
+    assert mac_8gb_res.hardware_fit == "needs_cloud_or_api"
+
+    # Python patch range (>=3.11.5 vs >=3.11,<3.12) must overlap cleanly
+    py_tool = ToolCandidateAudit(
+        name="py311-tool",
+        source="github",
+        canonical_id="org/py311-tool",
+        url="https://github.com/org/py311-tool",
+        license_spdx="MIT",
+        stars_or_likes=1500,
+        last_updated=now_iso,
+        primary_language="Python",
+        runtime_requirements=["python:>=3.11,<3.12"],
+        compatibility=CompatibilityCheck(status="unknown", score=50.0),
+    )
+    assert evaluate_compatibility(py_tool, mac_8gb).status == "recommended"
+
+    # Node hyphen range ("18 - 22") and !=19 must overlap with >=20
+    js_profile = mac_8gb.model_copy(
+        update={"languages": ["javascript"], "runtime_versions": {"node": "18 - 22 !=19"}}
+    )
+    node_tool = py_tool.model_copy(
+        update={"primary_language": "JavaScript", "runtime_requirements": ["node:>=20"]}
+    )
+    assert evaluate_compatibility(node_tool, js_profile).status == "recommended"
+
+    # 2-segment HF spaces URL ignored; duplicate video_id doesn't inflate mention_count
+    links = extract_links_from_text(
+        "https://huggingface.co/spaces/someorg https://github.com/org/repo",
+        video_id="vid12345678",
+    )
+    assert all(lnk.kind != "huggingface" for lnk in links)
+    merged = aggregate_links([links, links])
+    assert merged[0].mention_count == 1
+
+    # Short topic term "go" must NOT match "going"
+    _, reasons = score_video_signal(
+        title="We are going to build something cool",
+        description="https://github.com/org/demo",
+        extracted_links=links,
+        duration_seconds=600,
+        view_count=5000,
+        like_count=200,
+        query="go",
+    )
+    assert any("off-topic" in r for r in reasons)

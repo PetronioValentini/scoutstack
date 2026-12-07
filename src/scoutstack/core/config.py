@@ -73,10 +73,13 @@ def load_settings(cache_db_path: Path | None = None) -> Settings:
 
     return Settings(
         cache_db_path=cache_db_path,
-        gemini_api_key=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None,
-        gemini_model=(os.getenv("SCOUTSTACK_GEMINI_MODEL") or "gemini-2.5-flash").strip() or "gemini-2.5-flash",
+        gemini_api_key=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+        or None,
+        gemini_model=(os.getenv("SCOUTSTACK_GEMINI_MODEL") or "gemini-2.5-flash").strip()
+        or "gemini-2.5-flash",
         github_token=(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip() or None,
-        hf_token=(os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN") or "").strip() or None,
+        hf_token=(os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN") or "").strip()
+        or None,
         http_timeout_seconds=_parse_float_env("SCOUTSTACK_HTTP_TIMEOUT", 20.0, minimum=2.0),
         max_concurrency=_parse_int_env("SCOUTSTACK_MAX_CONCURRENCY", 6, minimum=1, maximum=24),
     )

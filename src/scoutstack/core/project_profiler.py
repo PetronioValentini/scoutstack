@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -31,6 +32,35 @@ _TOOL_VERSION_ARGS: dict[str, list[str]] = {
     "ffmpeg": ["-version"],
 }
 
+# Only execute `--version` on well-known non-interactive developer CLIs.
+# Arbitrary user/LLM-supplied names are checked for safe PATH presence only.
+_VERSION_PROBE_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        *_DEFAULT_PROBED_TOOLS,
+        "python3",
+        "pip",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "rustc",
+        "gcc",
+        "clang",
+        "java",
+        "ffmpeg",
+        "blender",
+        "kubectl",
+        "terraform",
+        "gh",
+        "ruff",
+        "pytest",
+        "make",
+        "ninja",
+    }
+)
+
+_MAX_EXTRA_PROBED_TOOLS = 20
+
 _LOCKFILE_PM: dict[str, str] = {
     "uv.lock": "uv",
     "poetry.lock": "poetry",
@@ -52,6 +82,7 @@ def _detect_system_ram_gb() -> float | None:
     system = platform.system().lower()
     try:
         if system == "windows":
+
             class _MemoryStatusEx(ctypes.Structure):
                 _fields_ = [
                     ("dwLength", ctypes.c_ulong),
@@ -69,7 +100,7 @@ def _detect_system_ram_gb() -> float | None:
             stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
             windll = getattr(ctypes, "windll", None)
             if windll is not None and windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                return round(stat.ullTotalPhys / (1024**3), 1)
+                return round(float(stat.ullTotalPhys) / (1024**3), 1)
         elif system == "darwin":
             proc = subprocess.run(
                 ["sysctl", "-n", "hw.memsize"],
@@ -90,45 +121,107 @@ def _detect_system_ram_gb() -> float | None:
     return None
 
 
+def _safe_which(tool: str, *, excluded_dirs: set[Path] | None = None) -> str | None:
+    """Resolve an executable strictly from sanitized PATH entries (mitigates Windows CWD hijack)."""
+    raw_path = os.environ.get("PATH", "")
+    if not raw_path:
+        return None
+
+    blocked: set[Path] = set()
+    with contextlib.suppress(OSError):
+        blocked.add(Path.cwd().resolve())
+    for d in excluded_dirs or ():
+        with contextlib.suppress(OSError):
+            blocked.add(d.resolve())
+
+    safe_entries: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        cleaned = entry.strip().strip('"')
+        if not cleaned or cleaned in {".", "./", ".\\"}:
+            continue
+        try:
+            resolved = Path(cleaned).expanduser().resolve()
+        except OSError:
+            continue
+        if resolved in blocked:
+            continue
+        safe_entries.append(str(resolved))
+
+    if not safe_entries:
+        return None
+
+    found = shutil.which(tool, path=os.pathsep.join(safe_entries))
+    if not found:
+        return None
+
+    # Double-check on Windows where shutil.which always prepends os.curdir even with explicit path=.
+    try:
+        found_parent = Path(found).resolve().parent
+        if found_parent in blocked:
+            return None
+    except OSError:
+        return None
+
+    return found
+
+
 def probe_installed_tools(
     extra_tools: list[str] | None = None,
     *,
     include_defaults: bool = True,
+    workspace_root: Path | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Probe PATH for local developer/creative CLIs and return (found_with_version, missing)."""
+    is_windows = platform.system().lower() == "windows"
     ordered_tools: list[str] = list(_DEFAULT_PROBED_TOOLS) if include_defaults else []
-    for raw in extra_tools or []:
-        cleaned = raw.strip().lower()
-        if cleaned and cleaned not in ordered_tools and re.match(r"^[a-z0-9._-]+$", cleaned):
-            ordered_tools.append(cleaned)
+    seen_keys: set[str] = {t.lower() for t in ordered_tools}
 
+    extra_added = 0
+    for raw in extra_tools or []:
+        if extra_added >= _MAX_EXTRA_PROBED_TOOLS:
+            break
+        stripped = raw.strip()
+        cleaned = stripped.lower() if is_windows else stripped
+        if (
+            cleaned
+            and cleaned.lower() not in seen_keys
+            and re.match(r"^[A-Za-z0-9._-]+$", cleaned)
+            and cleaned not in {".", ".."}
+        ):
+            ordered_tools.append(cleaned)
+            seen_keys.add(cleaned.lower())
+            extra_added += 1
+
+    excluded_dirs = {workspace_root} if workspace_root is not None else None
     found: dict[str, str] = {}
     missing: list[str] = []
 
     for tool in ordered_tools:
-        exe = shutil.which(tool)
+        exe = _safe_which(tool, excluded_dirs=excluded_dirs)
         if not exe:
             missing.append(tool)
             continue
 
-        args = _TOOL_VERSION_ARGS.get(tool, ["--version"])
         version_str = "installed"
-        try:
-            proc = subprocess.run(
-                [exe, *args],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
-            )
-            if proc.returncode == 0:
-                raw_out = (proc.stdout or proc.stderr or "").strip()
-                if raw_out:
-                    first_line = raw_out.splitlines()[0].strip()
-                    ver_match = re.search(r"(\d+\.\d+(?:\.\d+)?)", first_line)
-                    version_str = ver_match.group(1) if ver_match else first_line[:40]
-        except (OSError, subprocess.TimeoutExpired):
-            version_str = "installed"
+        tool_lower = tool.lower()
+        if tool_lower in _VERSION_PROBE_ALLOWLIST:
+            args = _TOOL_VERSION_ARGS.get(tool_lower, ["--version"])
+            try:
+                proc = subprocess.run(
+                    [exe, *args],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    raw_out = (proc.stdout or proc.stderr or "").strip()
+                    if raw_out:
+                        first_line = raw_out.splitlines()[0].strip()
+                        ver_match = re.search(r"(\d+\.\d+(?:\.\d+)?)", first_line)
+                        version_str = ver_match.group(1) if ver_match else first_line[:40]
+            except (OSError, subprocess.TimeoutExpired):
+                version_str = "installed"
 
         found[tool] = version_str
 
@@ -194,7 +287,15 @@ def _normalize_dep_name(spec: str) -> str | None:
 
 
 def _detect_license_from_file(root: Path) -> str | None:
-    for candidate in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"):
+    for candidate in (
+        "LICENSE",
+        "LICENSE.md",
+        "LICENSE.txt",
+        "LICENCE",
+        "LICENCE.md",
+        "LICENCE.txt",
+        "COPYING",
+    ):
         path = root / candidate
         if not path.is_file():
             continue
@@ -217,7 +318,10 @@ def _detect_license_from_file(root: Path) -> str | None:
             and "neither the name of" in header
         ):
             return "BSD-3-Clause"
-        if "bsd 2-clause" in header or "redistribution and use in source and binary forms" in header:
+        if (
+            "bsd 2-clause" in header
+            or "redistribution and use in source and binary forms" in header
+        ):
             return "BSD-2-Clause"
         if "mozilla public license" in header:
             return "MPL-2.0"
@@ -261,7 +365,7 @@ def inspect_project(
         manifests.append("pyproject.toml")
         _add_unique(languages, "python")
         try:
-            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8-sig"))
             project_tbl = data.get("project", {})
             if isinstance(project_tbl, dict):
                 if req_py := project_tbl.get("requires-python"):
@@ -284,7 +388,7 @@ def inspect_project(
                             runtime_versions.setdefault("python", str(dep_ver))
                         else:
                             _add_unique(deps, dep_name.lower())
-        except (tomllib.TOMLDecodeError, OSError) as exc:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
             notes.append(f"Failed to parse pyproject.toml: {exc}")
 
     # 3. Python: requirements.txt
@@ -309,7 +413,7 @@ def inspect_project(
         manifests.append("package.json")
         _add_unique(languages, "javascript")
         try:
-            data = json.loads(pkg_json.read_text(encoding="utf-8"))
+            data = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 if not project_license and isinstance(data.get("license"), str):
                     project_license = data["license"]
@@ -325,7 +429,7 @@ def inspect_project(
                     _add_unique(languages, "typescript")
                 for dep_name in all_js_deps:
                     _add_unique(deps, dep_name.lower())
-        except (json.JSONDecodeError, OSError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
             notes.append(f"Failed to parse package.json: {exc}")
 
     # 5. Rust: Cargo.toml
@@ -335,7 +439,7 @@ def inspect_project(
         _add_unique(languages, "rust")
         _add_unique(package_managers, "cargo")
         try:
-            data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
+            data = tomllib.loads(cargo_path.read_text(encoding="utf-8-sig"))
             pkg = data.get("package", {})
             if isinstance(pkg, dict):
                 if rv := pkg.get("rust-version"):
@@ -346,7 +450,7 @@ def inspect_project(
             if isinstance(cargo_deps, dict):
                 for dep_name in cargo_deps:
                     _add_unique(deps, dep_name.lower())
-        except (tomllib.TOMLDecodeError, OSError) as exc:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
             notes.append(f"Failed to parse Cargo.toml: {exc}")
 
     # 6. Go: go.mod
@@ -392,8 +496,19 @@ def inspect_project(
             pass
 
     # 7. Docker / Container presence
-    if (root / "Dockerfile").is_file() or (root / "docker-compose.yml").is_file():
-        manifests.append("Dockerfile" if (root / "Dockerfile").is_file() else "docker-compose.yml")
+    docker_manifests = [
+        name
+        for name in (
+            "Dockerfile",
+            "compose.yaml",
+            "compose.yml",
+            "docker-compose.yaml",
+            "docker-compose.yml",
+        )
+        if (root / name).is_file()
+    ]
+    if docker_manifests:
+        manifests.append(docker_manifests[0])
         notes.append("Containerized workflow detected (Docker).")
 
     # 8. License fallback from LICENSE file
@@ -411,6 +526,7 @@ def inspect_project(
     installed_tools, missing_tools = probe_installed_tools(
         extra_tools=probe_tools,
         include_defaults=include_default_tools,
+        workspace_root=root,
     )
 
     return ProjectProfile(

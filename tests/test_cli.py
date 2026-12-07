@@ -65,10 +65,44 @@ def test_cli_install_skills_custom_dir_and_doctor_json(
     assert (custom / "scoutstack-radar" / "SKILL.md").is_file()
 
     monkeypatch.setenv("SCOUTSTACK_CACHE_DB", str(tmp_path / "doctor.db"))
-    rc_doc = main(["doctor", "--path", str(Path(__file__).resolve().parents[1]), "--no-gpu", "--json"])
+    rc_doc = main(
+        ["doctor", "--path", str(Path(__file__).resolve().parents[1]), "--no-gpu", "--json"]
+    )
     assert rc_doc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["version"] == __version__
     assert "scoutstack-radar" in payload["bundled_skills"]
     assert "scoutstack-architect" in payload["bundled_skills"]
     assert "python" in payload["project"]["languages"]
+
+
+def test_install_skills_force_fresh_install_reports_installed(tmp_path: Path) -> None:
+    actions = install_skills(target="agents", base_dir=tmp_path, force=True)
+    assert len(actions) == 2
+    assert all(item["status"] == "installed" for item in actions)
+
+
+def test_cli_doctor_text_mode_and_error_handling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scoutstack.cli import _format_doctor_text, collect_doctor_report
+
+    monkeypatch.setenv("SCOUTSTACK_CACHE_DB", str(tmp_path / "doctor.db"))
+    rc_text = main(["doctor", "--path", str(tmp_path), "--no-gpu"])
+    assert rc_text == 0
+    text_out = capsys.readouterr().out
+    assert f"ScoutStack v{__version__} -- Environment Doctor" in text_out
+    assert "\u2014" not in text_out
+
+    report = collect_doctor_report(str(tmp_path), probe_gpu=False)
+    report.hardware.ram_gb = None
+    formatted = _format_doctor_text(report)
+    assert "System RAM     : unknown\n" in formatted
+    assert "unknown GB" not in formatted
+
+    rc_missing = main(["doctor", "--path", str(tmp_path / "does-not-exist"), "--no-gpu"])
+    assert rc_missing == 1
+    err_out = capsys.readouterr().err
+    assert "Error:" in err_out

@@ -27,15 +27,24 @@ def test_parse_video_id_variants() -> None:
     assert yt_mod.parse_video_id(f"https://www.youtube.com/watch?v={vid}&t=30s") == vid
     assert yt_mod.parse_video_id(f"https://youtu.be/{vid}") == vid
     assert yt_mod.parse_video_id(f"https://www.youtube.com/shorts/{vid}") == vid
-    with pytest.raises(ValueError):
-        yt_mod.parse_video_id("https://example.com/not-youtube")
+    for bad in (
+        "https://example.com/not-youtube",
+        f"https://evil-youtu.be/{vid}",
+        f"https://youtube.com.evil.com/watch?v={vid}",
+    ):
+        with pytest.raises(ValueError):
+            yt_mod.parse_video_id(bad)
 
 
-async def test_youtube_radar_filtering_and_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_youtube_radar_filtering_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     today_ymd = datetime.now(UTC).strftime("%Y%m%d")
     calls = 0
 
-    def fake_flat_search(query: str, fetch_count: int) -> list[dict[str, Any]]:
+    def fake_flat_search(
+        query: str, fetch_count: int, *, timeout_seconds: float = 15.0
+    ) -> list[dict[str, Any]]:
         nonlocal calls
         calls += 1
         return [
@@ -66,7 +75,11 @@ async def test_youtube_radar_filtering_and_cache(tmp_path: Path, monkeypatch: py
     }
 
     monkeypatch.setattr(yt_mod, "_run_ytdlp_flat_search", fake_flat_search)
-    monkeypatch.setattr(yt_mod, "_fetch_single_video_info", lambda vid: full_by_id.get(vid))
+    monkeypatch.setattr(
+        yt_mod,
+        "_fetch_single_video_info",
+        lambda vid, timeout_seconds=15.0: full_by_id.get(vid),
+    )
     service = _make_service(tmp_path)
 
     res1 = await service.search_youtube("3d mesh local", max_results=5, window_days=90)
@@ -271,7 +284,9 @@ async def test_transcript_falls_back_to_ytdlp_on_primary_failure(
     def failing_primary(video_id: str, langs: list[str]) -> tuple[str, list[Any]]:
         raise RuntimeError("429 Too Many Requests")
 
-    def working_ytdlp(video_id: str, langs: list[str]) -> tuple[str, list[Any]]:
+    def working_ytdlp(
+        video_id: str, langs: list[str], *, timeout_seconds: float = 15.0
+    ) -> tuple[str, list[Any]]:
         from scoutstack.core.models import TranscriptSnippet
 
         return (
@@ -299,7 +314,11 @@ async def test_transcript_falls_back_to_ytdlp_on_primary_failure(
 def test_subtitle_parsers_json3_and_vtt() -> None:
     json3 = {
         "events": [
-            {"tStartMs": 1500, "dDurationMs": 2000, "segs": [{"utf8": "Hello "}, {"utf8": "world"}]},
+            {
+                "tStartMs": 1500,
+                "dDurationMs": 2000,
+                "segs": [{"utf8": "Hello "}, {"utf8": "world"}],
+            },
         ]
     }
     parsed_j = yt_mod._parse_json3_subtitles("dQw4w9WgXcQ", json3)
@@ -428,3 +447,73 @@ async def test_mcp_discovery_does_not_cache_partial_result_on_github_403(tmp_pat
     assert r2.warnings == []
     assert reg_route.call_count == 2
     assert gh_route.call_count == 2
+
+
+@respx.mock
+async def test_hardening_path_traversal_release_timeout_and_short_mcp_query(tmp_path: Path) -> None:
+    from scoutstack.core.providers.github import normalize_github_repo_id
+    from scoutstack.core.providers.huggingface import normalize_hf_id
+    from scoutstack.core.providers.mcp_registry import discover_mcp_servers_for_tools
+
+    # Reject dot/dotdot path segments
+    assert normalize_github_repo_id("../secret") is None
+    assert normalize_github_repo_id("org/..") is None
+    assert normalize_hf_id("org/..") is None
+    assert normalize_hf_id("spaces/../repo") is None
+
+    # GitHub audit survives /releases/latest ConnectTimeout + warns on malformed package specs
+    now_iso = datetime.now(UTC).isoformat()
+    respx.get("https://api.github.com/repos/org/resilient").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "name": "resilient",
+                "full_name": "org/resilient",
+                "html_url": "https://github.com/org/resilient",
+                "license": {"spdx_id": "MIT"},
+                "stargazers_count": 200,
+                "pushed_at": now_iso,
+                "default_branch": "main",
+                "language": "Go",
+            },
+        )
+    )
+    respx.get("https://api.github.com/repos/org/resilient/releases/latest").mock(
+        side_effect=httpx.ConnectTimeout("release endpoint timed out")
+    )
+    service = _make_service(tmp_path)
+    report = await service.discover_and_audit_tools(
+        github_repos=["org/resilient"],
+        packages=["pypi:", "missingcolon"],
+        include_github_search=False,
+    )
+    assert report.audited_count == 1
+    assert report.candidates[0].canonical_id == "org/resilient"
+    assert report.candidates[0].latest_release is None
+    assert len(report.warnings) == 2
+
+    # 2-char tool name ("go") queries Official MCP Registry
+    reg_go = respx.get("https://registry.modelcontextprotocol.io/v0/servers").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "servers": [
+                    {
+                        "server": {
+                            "name": "acme/go-mcp",
+                            "description": "Go language MCP server",
+                            "remotes": [{"url": "https://go.example/mcp", "type": "http"}],
+                        }
+                    }
+                ]
+            },
+        )
+    )
+    respx.get("https://api.github.com/search/repositories").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    mcp_res = await discover_mcp_servers_for_tools(
+        ["go"], settings=service.settings, cache=service.cache
+    )
+    assert reg_go.call_count == 1
+    assert mcp_res.total_found == 1

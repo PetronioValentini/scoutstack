@@ -58,7 +58,14 @@ def test_prune_expired_removes_stale_entries(tmp_path: Path) -> None:
         "expiredVid1",
         "en",
         "youtube-transcript-api",
-        [{"start": 0.0, "duration": 1.0, "text": "old", "timestamp_url": "https://youtu.be/expiredVid1"}],
+        [
+            {
+                "start": 0.0,
+                "duration": 1.0,
+                "text": "old",
+                "timestamp_url": "https://youtu.be/expiredVid1",
+            }
+        ],
         ttl_seconds=0,
     )
     time.sleep(0.02)
@@ -91,3 +98,23 @@ def test_fts5_handles_unicode_and_malformed_queries_safely(tmp_path: Path) -> No
     assert matches[0]["video_id"] == "ptVid000001"
     assert cache.search_cached_transcripts('""') == []
     assert cache.search_cached_transcripts("--- !!!") == []
+
+
+def test_fts5_excludes_expired_transcripts_without_manual_prune(tmp_path: Path) -> None:
+    cache = LocalCache(tmp_path / "cache.db")
+    cache.set_transcript(
+        "expVid00001",
+        "en",
+        "youtube-transcript-api",
+        [
+            {
+                "start": 0.0,
+                "duration": 2.0,
+                "text": "ephemeral quantum token",
+                "timestamp_url": "https://youtu.be/expVid00001",
+            }
+        ],
+        ttl_seconds=0,
+    )
+    time.sleep(0.02)
+    assert cache.search_cached_transcripts("ephemeral quantum") == []

@@ -197,24 +197,28 @@ class LocalCache:
             )
 
     def search_cached_transcripts(self, query: str, limit: int = 10) -> list[dict[str, str]]:
-        """Run a sanitized FTS5 search over locally cached video transcripts."""
+        """Run a sanitized FTS5 search over unexpired locally cached video transcripts."""
         tokens = _FTS_TOKEN_RE.findall(query or "")
         if not tokens:
             return []
         safe_query = " ".join(f'"{tok}"' for tok in tokens[:12])
+        now = time.time()
         try:
             with self._lock, self._connection() as conn:
                 rows = conn.execute(
                     """
                     SELECT
-                        video_id,
+                        transcripts_fts.video_id AS video_id,
                         snippet(transcripts_fts, 1, '[', ']', '...', 24) AS excerpt
                     FROM transcripts_fts
+                    INNER JOIN transcripts t
+                        ON t.video_id = transcripts_fts.video_id
                     WHERE transcripts_fts MATCH ?
+                        AND t.expires_at > ?
                     ORDER BY bm25(transcripts_fts)
                     LIMIT ?
                     """,
-                    (safe_query, limit),
+                    (safe_query, now, limit),
                 ).fetchall()
                 return [{"video_id": row["video_id"], "excerpt": row["excerpt"]} for row in rows]
         except sqlite3.OperationalError:

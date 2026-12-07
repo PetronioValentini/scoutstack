@@ -73,13 +73,20 @@ _GITHUB_NON_REPOS = {
 }
 
 _CLICKBAIT_PATTERNS = [
-    re.compile(r"\b(insane|unbelievable|mind[- ]?blowing|game\s*over|destroys|kills|dead|rip)\b", re.I),
-    re.compile(r"\b(100x|1000x|secret|shocking|never\s+use|stop\s+using|you\s+won'?t\s+believe)\b", re.I),
+    re.compile(
+        r"\b(insane|unbelievable|mind[- ]?blowing|game\s*over|destroys|kills|dead|rip)\b", re.I
+    ),
+    re.compile(
+        r"\b(100x|1000x|secret|shocking|never\s+use|stop\s+using|you\s+won'?t\s+believe)\b", re.I
+    ),
     re.compile(r"[!?]{2,}"),
 ]
 
 _TECH_SIGNAL_PATTERNS = [
-    re.compile(r"\b(benchmark|benchmarks|open[- ]?source|github|hugging\s*face|vram|gpu|cuda|local|install|setup|comparison|vs\.?|architecture|weights|apache|mit)\b", re.I),
+    re.compile(
+        r"\b(benchmark|benchmarks|open[- ]?source|github|hugging\s*face|vram|gpu|cuda|local|install|setup|comparison|vs\.?|architecture|weights|apache|mit)\b",
+        re.I,
+    ),
 ]
 
 _CHAPTER_RE = re.compile(r"(?:^|\n)\s*\d{1,2}:\d{2}(?::\d{2})?\s+\S+", re.MULTILINE)
@@ -137,6 +144,11 @@ _NON_COMMERCIAL_RE = re.compile(
 _LICENSE_SPLIT_RE = re.compile(r"\s*(?:,|;|\bOR\b|\bAND\b|/)\s*", re.IGNORECASE)
 
 
+def build_timestamp_url(video_id: str, seconds: float) -> str:
+    """Build a clickable YouTube URL pointing to an exact second."""
+    return f"https://www.youtube.com/watch?v={video_id}&t={max(0, int(seconds))}s"
+
+
 def classify_and_canonicalize_url(raw_url: str) -> tuple[LinkKind, str, str] | None:
     """Classify a technical URL and return (kind, canonical_id, cleaned_url) or None if ignored."""
     cleaned = raw_url.rstrip(".,;:!?)'\"]}>")
@@ -164,7 +176,16 @@ def classify_and_canonicalize_url(raw_url: str) -> tuple[LinkKind, str, str] | N
         if len(segments) >= 3 and segments[0] in {"spaces", "datasets"}:
             canonical = f"{segments[0]}/{segments[1]}/{segments[2]}"
             return ("huggingface", canonical, f"https://huggingface.co/{canonical}")
-        if len(segments) >= 2 and segments[0] not in {"docs", "blog", "papers", "models", "collections"}:
+        if len(segments) >= 2 and segments[0] not in {
+            "docs",
+            "blog",
+            "papers",
+            "models",
+            "collections",
+            "spaces",
+            "datasets",
+            "tasks",
+        }:
             canonical = f"{segments[0]}/{segments[1]}"
             return ("huggingface", canonical, f"https://huggingface.co/{canonical}")
         return None
@@ -181,7 +202,11 @@ def classify_and_canonicalize_url(raw_url: str) -> tuple[LinkKind, str, str] | N
 
     # npm package
     if bare_host == "npmjs.com" and len(segments) >= 2 and segments[0] == "package":
-        pkg = "/".join(segments[1:3]) if segments[1].startswith("@") and len(segments) >= 3 else segments[1]
+        pkg = (
+            "/".join(segments[1:3])
+            if segments[1].startswith("@") and len(segments) >= 3
+            else segments[1]
+        )
         return ("npm", pkg.lower(), f"https://www.npmjs.com/package/{pkg}")
 
     # Documentation sites
@@ -232,15 +257,32 @@ def aggregate_links(video_links: list[list[ExtractedLink]]) -> list[ExtractedLin
                 )
             else:
                 existing = merged[key]
+                added_new_video = False
                 for vid in link.source_video_ids:
                     if vid not in existing.source_video_ids:
                         existing.source_video_ids.append(vid)
-                existing.mention_count = max(len(existing.source_video_ids), existing.mention_count + 1)
+                        added_new_video = True
+                if existing.source_video_ids:
+                    existing.mention_count = len(existing.source_video_ids)
+                elif not link.source_video_ids or added_new_video:
+                    existing.mention_count += 1
 
-    kind_priority = {"github": 0, "huggingface": 1, "pypi": 2, "npm": 3, "arxiv": 4, "docs": 5, "other": 6}
+    kind_priority = {
+        "github": 0,
+        "huggingface": 1,
+        "pypi": 2,
+        "npm": 3,
+        "arxiv": 4,
+        "docs": 5,
+        "other": 6,
+    }
     return sorted(
         merged.values(),
-        key=lambda item: (-item.mention_count, kind_priority.get(item.kind, 9), item.canonical_id.lower()),
+        key=lambda item: (
+            -item.mention_count,
+            kind_priority.get(item.kind, 9),
+            item.canonical_id.lower(),
+        ),
     )
 
 
@@ -249,10 +291,13 @@ def _extract_topic_terms(query: str | None) -> list[str]:
         return []
     tokens = re.findall(r"[a-z0-9][a-z0-9.+-]*", query.lower())
     return list(
-        dict.fromkeys(
-            tok for tok in tokens if len(tok) >= 2 and tok not in _QUERY_STOPWORDS
-        )
+        dict.fromkeys(tok for tok in tokens if len(tok) >= 2 and tok not in _QUERY_STOPWORDS)
     )
+
+
+def _term_in_text(term: str, lower_text: str) -> bool:
+    """Match query terms with alphanumeric boundaries to prevent false hits on short tokens."""
+    return bool(re.search(rf"(?:^|[^a-z0-9]){re.escape(term)}(?:$|[^a-z0-9])", lower_text))
 
 
 def score_video_signal(
@@ -270,12 +315,16 @@ def score_video_signal(
     reasons: list[str] = []
 
     high_value_links = [
-        lnk for lnk in extracted_links if lnk.kind in {"github", "huggingface", "arxiv", "pypi", "npm"}
+        lnk
+        for lnk in extracted_links
+        if lnk.kind in {"github", "huggingface", "arxiv", "pypi", "npm"}
     ]
     if high_value_links:
         bonus = min(22.0, 12.0 + 5.0 * (len(high_value_links) - 1))
         score += bonus
-        reasons.append(f"+{bonus:.0f}: {len(high_value_links)} technical repo/model/paper link(s) in description")
+        reasons.append(
+            f"+{bonus:.0f}: {len(high_value_links)} technical repo/model/paper link(s) in description"
+        )
     elif any(lnk.kind == "docs" for lnk in extracted_links):
         score += 8.0
         reasons.append("+8: official documentation link in description")
@@ -288,15 +337,19 @@ def score_video_signal(
     if topic_terms:
         title_lower = (title or "").lower()
         desc_head = (description or "")[:900].lower()
-        title_hits = sum(1 for t in topic_terms if t in title_lower)
-        desc_hits = sum(1 for t in topic_terms if t in desc_head)
+        title_hits = sum(1 for t in topic_terms if _term_in_text(t, title_lower))
+        desc_hits = sum(1 for t in topic_terms if _term_in_text(t, desc_head))
         title_ratio = title_hits / len(topic_terms)
         if title_ratio >= 0.5:
             score += 12.0
-            reasons.append(f"+12: strong topic match in title ({title_hits}/{len(topic_terms)} terms)")
+            reasons.append(
+                f"+12: strong topic match in title ({title_hits}/{len(topic_terms)} terms)"
+            )
         elif title_hits > 0:
             score += 5.0
-            reasons.append(f"+5: partial topic match in title ({title_hits}/{len(topic_terms)} terms)")
+            reasons.append(
+                f"+5: partial topic match in title ({title_hits}/{len(topic_terms)} terms)"
+            )
         elif desc_hits == 0:
             score -= 22.0
             reasons.append("-22: off-topic (no query terms matched in title or description)")
@@ -375,7 +428,9 @@ def _parse_license_parts(raw_license: str | None) -> list[str]:
     return [p for p in parts if p]
 
 
-def _check_python_compat(project_spec: str | None, tool_reqs: list[str]) -> tuple[bool | None, str | None]:
+def _check_python_compat(
+    project_spec: str | None, tool_reqs: list[str]
+) -> tuple[bool | None, str | None]:
     """Check if the project's Python version/specifier overlaps with a tool's requires-python."""
     if not project_spec:
         return None, None
@@ -400,7 +455,10 @@ def _check_python_compat(project_spec: str | None, tool_reqs: list[str]) -> tupl
             return None, None
         if proj_ver in tool_spec:
             return True, f"Detected Python {proj_ver} satisfies {tool_spec_str}"
-        return False, f"Detected Python {proj_ver} conflicts with tool requirement ({tool_spec_str})"
+        return (
+            False,
+            f"Detected Python {proj_ver} conflicts with tool requirement ({tool_spec_str})",
+        )
 
     # Project declares a specifier range (e.g. ">=3.9" or ">=3.11,<3.13")
     try:
@@ -415,18 +473,33 @@ def _check_python_compat(project_spec: str | None, tool_reqs: list[str]) -> tupl
             return None, None
         if proj_ver in tool_spec:
             return True, f"Python {proj_ver} satisfies {tool_spec_str}"
-        return False, f"Project Python ({project_spec}) may conflict with tool requirement ({tool_spec_str})"
+        return (
+            False,
+            f"Project Python ({project_spec}) may conflict with tool requirement ({tool_spec_str})",
+        )
 
-    probe_versions = [Version(f"3.{minor}") for minor in range(8, 16)]
+    probe_versions = [
+        Version(f"3.{minor}.{patch}") for minor in range(8, 18) for patch in (0, 5, 10, 99)
+    ]
     compatible_versions = [v for v in probe_versions if v in proj_spec and v in tool_spec]
     if compatible_versions:
-        return True, f"Python spec ({project_spec}) overlaps with tool requirement ({tool_spec_str})"
-    return False, f"Project Python range ({project_spec}) does not overlap with tool requirement ({tool_spec_str})"
+        return (
+            True,
+            f"Python spec ({project_spec}) overlaps with tool requirement ({tool_spec_str})",
+        )
+    return (
+        False,
+        f"Project Python range ({project_spec}) does not overlap with tool requirement ({tool_spec_str})",
+    )
+
+
+_NODE_HYPHEN_RE = re.compile(r"(\d+)(?:\.\d+)*\s+-\s+(\d+)(?:\.\d+)*")
 
 
 def _node_major_satisfies(spec: str, major: int) -> bool:
-    """Evaluate simple Node.js engine major version bounds (e.g. '>=18 <22', '^20', '20.x')."""
-    clauses = re.findall(r"(>=|<=|>|<|\^|~|=)?\s*(\d+)(?:\.\d+)*", spec)
+    """Evaluate Node.js engine major version bounds (e.g. '>=18 <22', '18 - 22', '^20', '!=19')."""
+    normalized = _NODE_HYPHEN_RE.sub(lambda m: f">={m.group(1)} <={m.group(2)}", spec)
+    clauses = re.findall(r"(>=|<=|!=|>|<|\^|~|=)?\s*(\d+)(?:\.\d+)*", normalized)
     if not clauses:
         return True
     for op, num_str in clauses:
@@ -439,12 +512,16 @@ def _node_major_satisfies(spec: str, major: int) -> bool:
             return False
         if op == "<" and not (major < bound):
             return False
+        if op == "!=" and major == bound:
+            return False
         if op in {"^", "~", "=", ""} and major != bound:
             return False
     return True
 
 
-def _check_node_compat(project_spec: str | None, tool_reqs: list[str]) -> tuple[bool | None, str | None]:
+def _check_node_compat(
+    project_spec: str | None, tool_reqs: list[str]
+) -> tuple[bool | None, str | None]:
     """Check whether project and tool Node.js major version ranges overlap."""
     if not project_spec:
         return None, None
@@ -467,7 +544,10 @@ def _check_node_compat(project_spec: str | None, tool_reqs: list[str]) -> tuple[
     ]
     if overlap:
         return True, f"Node range ({project_spec}) overlaps with tool requirement ({tool_str})"
-    return False, f"Project Node range ({project_spec}) does not overlap with tool requirement ({tool_str})"
+    return (
+        False,
+        f"Project Node range ({project_spec}) does not overlap with tool requirement ({tool_str})",
+    )
 
 
 def _extract_vram_requirements(hardware_notes: list[str]) -> tuple[float | None, float | None]:
@@ -537,24 +617,31 @@ def evaluate_compatibility(
 
     if len(audit.mentioned_in_videos) >= 2:
         score += 10.0
-        reasons.append(f"Cross-creator consensus: cited in {len(audit.mentioned_in_videos)} videos.")
+        reasons.append(
+            f"Cross-creator consensus: cited in {len(audit.mentioned_in_videos)} videos."
+        )
 
     # 3. License compatibility (supports single, dual, and SPDX expressions)
     raw_lic = (audit.license_spdx or "").strip()
     lic_upper = raw_lic.upper()
     lic_parts = _parse_license_parts(raw_lic)
     proj_lic_parts = _parse_license_parts(profile.project_license if profile else None)
-    proj_is_permissive = bool(proj_lic_parts) and any(p in _PERMISSIVE_LICENSES for p in proj_lic_parts)
+    proj_is_permissive = bool(proj_lic_parts) and any(
+        p in _PERMISSIVE_LICENSES for p in proj_lic_parts
+    )
 
-    if not lic_parts or lic_upper in _UNCLEAR_LICENSES or all(p in _UNCLEAR_LICENSES for p in lic_parts):
+    if (
+        not lic_parts
+        or lic_upper in _UNCLEAR_LICENSES
+        or all(p in _UNCLEAR_LICENSES for p in lic_parts)
+    ):
         score -= 8.0
         caveats.append("License is missing or unclear; verify manually before production use.")
     elif _NON_COMMERCIAL_RE.search(raw_lic):
         score -= 25.0
         caveats.append(f"Restrictive/non-commercial license ({audit.license_spdx}).")
     elif any(p in _PERMISSIVE_LICENSES for p in lic_parts) and not (
-        " AND " in lic_upper
-        and any(p.startswith(_STRONG_COPYLEFT_PREFIXES) for p in lic_parts)
+        " AND " in lic_upper and any(p.startswith(_STRONG_COPYLEFT_PREFIXES) for p in lic_parts)
     ):
         score += 8.0
         reasons.append(f"Permissive license ({audit.license_spdx}).")
@@ -566,7 +653,9 @@ def evaluate_compatibility(
             )
         else:
             score -= 10.0
-            caveats.append(f"Strong copyleft license ({audit.license_spdx}); check distribution obligations.")
+            caveats.append(
+                f"Strong copyleft license ({audit.license_spdx}); check distribution obligations."
+            )
 
     # 4. Project-aware stack & hardware matching
     if profile is not None:
@@ -607,63 +696,79 @@ def evaluate_compatibility(
             blockers.append(node_msg)
 
         # Hardware / VRAM check with neutral multi-tier fallback guidance
-        min_vram, q4_vram = _extract_vram_requirements(audit.hardware_notes)
+        parsed_min, parsed_q4 = _extract_vram_requirements(audit.hardware_notes)
+        min_vram = audit.estimated_vram_gb if audit.estimated_vram_gb is not None else parsed_min
+        q4_vram = audit.quantized_vram_gb if audit.quantized_vram_gb is not None else parsed_q4
+
+        effective_vram_gb = profile.hardware.vram_gb
+        memory_label = "local GPU VRAM"
+        if (
+            effective_vram_gb is None
+            and profile.hardware.is_apple_silicon
+            and profile.hardware.ram_gb is not None
+        ):
+            effective_vram_gb = round(profile.hardware.ram_gb * 0.70, 1)
+            memory_label = (
+                f"Apple Silicon unified memory budget (~{effective_vram_gb} GB of "
+                f"{profile.hardware.ram_gb} GB RAM)"
+            )
+
         if min_vram is not None:
-            if profile.hardware.vram_gb is not None:
-                if profile.hardware.vram_gb >= min_vram * 1.25:
+            if effective_vram_gb is not None:
+                if effective_vram_gb >= min_vram * 1.25:
                     hardware_fit = "fits_local"
                     score += 5.0
                     reasons.append(
-                        f"Fits local GPU VRAM comfortably ({profile.hardware.vram_gb} GB >= {min_vram:g} GB required)."
+                        f"Fits {memory_label} comfortably ({effective_vram_gb} GB >= {min_vram:g} GB required)."
                     )
-                elif profile.hardware.vram_gb >= min_vram:
+                elif effective_vram_gb >= min_vram:
                     hardware_fit = "tight_local"
                     score += 2.0
                     reasons.append(
-                        f"Fits local GPU VRAM ({profile.hardware.vram_gb} GB >= {min_vram:g} GB required)."
+                        f"Fits {memory_label} ({effective_vram_gb} GB >= {min_vram:g} GB required)."
                     )
                     caveats.append(
-                        "VRAM headroom is tight; consider quantized weights (FP8/INT4/GGUF) or a cloud GPU / cloud notebook for larger batches."
+                        "Memory headroom is tight; consider quantized weights (FP8/INT4/GGUF) or a cloud GPU / cloud notebook for larger batches."
                     )
-                elif q4_vram is not None and profile.hardware.vram_gb >= q4_vram:
+                elif q4_vram is not None and effective_vram_gb >= q4_vram:
                     hardware_fit = "tight_local"
                     recommended_tier = "hybrid"
                     cloud_or_api_fallback = (
-                        f"FP16 weights (~{min_vram:g} GB VRAM) exceed local GPU ({profile.hardware.vram_gb} GB), "
+                        f"FP16 weights (~{min_vram:g} GB VRAM) exceed {memory_label} ({effective_vram_gb} GB), "
                         f"but 4-bit quantized weights (~{q4_vram:g} GB VRAM) can fit locally; otherwise use a cloud GPU / cloud notebook or hosted API."
                     )
                     caveats.append(
-                        f"Requires 4-bit quantization (~{q4_vram:g} GB VRAM) to fit local GPU ({profile.hardware.vram_gb} GB); full FP16 (~{min_vram:g} GB VRAM) will not fit."
+                        f"Requires 4-bit quantization (~{q4_vram:g} GB VRAM) to fit {memory_label} ({effective_vram_gb} GB); full FP16 (~{min_vram:g} GB VRAM) will not fit."
                     )
                 else:
                     hardware_fit = "needs_cloud_or_api"
                     recommended_tier = "cloud_notebook_oss"
                     cloud_or_api_fallback = (
-                        f"Requires ~{min_vram:g} GB VRAM (local GPU has {profile.hardware.vram_gb} GB). "
+                        f"Requires ~{min_vram:g} GB VRAM ({memory_label}: {effective_vram_gb} GB). "
                         "Run open-source weights on a cloud GPU / cloud notebook, or use a hosted/commercial API."
                     )
                     score -= 25.0
                     blockers.append(
-                        f"Requires ~{min_vram:g} GB VRAM, but local GPU has {profile.hardware.vram_gb} GB ({profile.hardware.gpu_name})."
+                        f"Requires ~{min_vram:g} GB VRAM, but {memory_label} is {effective_vram_gb} GB ({profile.hardware.gpu_name})."
                     )
-            elif not profile.hardware.is_apple_silicon:
+            else:
                 hardware_fit = "needs_cloud_or_api"
                 recommended_tier = "cloud_notebook_oss"
                 cloud_or_api_fallback = (
-                    f"Requires GPU with ~{min_vram:g} GB VRAM and no local NVIDIA GPU was detected. "
+                    f"Requires GPU with ~{min_vram:g} GB VRAM and no local GPU memory budget was detected. "
                     "Use a cloud GPU / cloud notebook or a hosted/commercial API."
                 )
-                caveats.append(f"Requires GPU with ~{min_vram:g} GB VRAM (no local NVIDIA GPU detected).")
-        elif audit.source == "huggingface" and audit.hardware_notes:
-            if profile.hardware.vram_gb is not None and profile.hardware.vram_gb <= 8.0:
-                hardware_fit = "tight_local"
-                cloud_or_api_fallback = (
-                    f"Local GPU has {profile.hardware.vram_gb} GB VRAM — verify quantized weights or fall back to a cloud GPU / hosted API."
+                caveats.append(
+                    f"Requires GPU with ~{min_vram:g} GB VRAM (no local GPU memory detected)."
                 )
-            elif profile.hardware.vram_gb is None and not profile.hardware.is_apple_silicon:
+        elif audit.source == "huggingface" and audit.hardware_notes:
+            if effective_vram_gb is not None and effective_vram_gb <= 8.0:
+                hardware_fit = "tight_local"
+                cloud_or_api_fallback = f"Available {memory_label} is {effective_vram_gb} GB — verify quantized weights or fall back to a cloud GPU / hosted API."
+            elif effective_vram_gb is None:
                 hardware_fit = "needs_cloud_or_api"
                 recommended_tier = "cloud_notebook_oss"
-                cloud_or_api_fallback = "No local NVIDIA GPU detected — run weights on a cloud GPU / cloud notebook or hosted API."
+                cloud_or_api_fallback = "No local GPU memory detected — run weights on a cloud GPU / cloud notebook or hosted API."
 
         # CUDA-only check on macOS
         if profile.hardware.os_name == "darwin" and any(

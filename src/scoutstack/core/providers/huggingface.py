@@ -31,12 +31,22 @@ def _hf_headers(settings: Settings) -> dict[str, str]:
 def normalize_hf_id(raw: str) -> str | None:
     """Normalize a Hugging Face URL or org/model identifier."""
     cleaned = raw.strip().rstrip("/")
-    match = re.search(r"(?:huggingface\.co|hf\.co)/((?:spaces/|datasets/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", cleaned, re.I)
+    match = re.search(
+        r"(?:huggingface\.co|hf\.co)/((?:spaces/|datasets/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+        cleaned,
+        re.I,
+    )
     if match:
-        return match.group(1)
-    if re.match(r"^(?:spaces/|datasets/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", cleaned):
-        return cleaned
-    return None
+        candidate = match.group(1)
+    elif re.match(r"^(?:spaces/|datasets/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", cleaned):
+        candidate = cleaned
+    else:
+        return None
+
+    segments = candidate.split("/")
+    if any(seg in {"", ".", ".."} for seg in segments):
+        return None
+    return candidate
 
 
 def _extract_license_from_tags(tags: list[str], card_data: dict[str, Any]) -> str | None:
@@ -69,29 +79,56 @@ def _extract_param_billions(data: dict[str, Any], tags: list[str], model_id: str
     return None
 
 
-def _infer_hardware_notes(data: dict[str, Any], tags: list[str], model_id: str) -> list[str]:
+def _infer_hardware_notes(
+    data: dict[str, Any],
+    tags: list[str],
+    model_id: str,
+) -> tuple[list[str], float | None, float | None]:
     notes: list[str] = []
     joined = " ".join(tags).lower() + " " + model_id.lower()
-    is_quantized = any(tok in joined for tok in ("gguf", "mlx", "awq", "gptq", "exl2", "int4", "fp8", "4bit"))
+    is_fp8 = any(tok in joined for tok in ("fp8", "float8"))
+    is_4bit = any(
+        tok in joined for tok in ("gguf", "mlx", "awq", "gptq", "exl2", "int4", "4bit", "q4_")
+    )
+    is_quantized = is_4bit or is_fp8
+
+    estimated_vram_gb: float | None = None
+    quantized_vram_gb: float | None = None
 
     params_b = _extract_param_billions(data, tags, model_id)
     if params_b is not None:
         fp16_vram = max(1.0, round(params_b * 2.2, 1))
+        fp8_vram = max(0.8, round(params_b * 1.2, 1))
         q4_vram = max(0.5, round(params_b * 0.75, 1))
-        if is_quantized:
+        if is_4bit:
+            estimated_vram_gb = q4_vram
+            quantized_vram_gb = q4_vram
             notes.append(
                 f"Quantized model (~{params_b:g}B params): estimated ~{q4_vram:g} GB VRAM (quantized) / ~{fp16_vram:g} GB VRAM (FP16)."
             )
+        elif is_fp8:
+            estimated_vram_gb = fp8_vram
+            quantized_vram_gb = q4_vram
+            notes.append(
+                f"FP8 model (~{params_b:g}B params): estimated ~{fp8_vram:g} GB VRAM (FP8) or ~{q4_vram:g} GB VRAM if 4-bit quantized."
+            )
         else:
+            estimated_vram_gb = fp16_vram
+            quantized_vram_gb = q4_vram
             notes.append(
                 f"Model weights (~{params_b:g}B params): estimated ~{fp16_vram:g} GB VRAM (FP16) or ~{q4_vram:g} GB VRAM if 4-bit quantized."
             )
-    elif any(tok in joined for tok in ("diffusers", "safetensors", "transformers", "3d", "image-to-3d", "text-to-3d")):
-        notes.append("AI model weights (parameter count unreported; verify VRAM & quantization requirements).")
+    elif any(
+        tok in joined
+        for tok in ("diffusers", "safetensors", "transformers", "3d", "image-to-3d", "text-to-3d")
+    ):
+        notes.append(
+            "AI model weights (parameter count unreported; verify VRAM & quantization requirements)."
+        )
 
     if is_quantized:
         notes.append("Quantized/local-friendly format detected (GGUF/MLX/INT4/FP8).")
-    return notes
+    return notes, estimated_vram_gb, quantized_vram_gb
 
 
 async def search_hf_models(
@@ -119,7 +156,9 @@ async def search_hf_models(
     items = resp.json()
     model_ids = [str(item["id"]) for item in items if isinstance(item, dict) and item.get("id")]
     if model_ids:
-        cache.set_json("hf_search", cache_key, model_ids, ttl_seconds=settings.search_cache_ttl_seconds)
+        cache.set_json(
+            "hf_search", cache_key, model_ids, ttl_seconds=settings.search_cache_ttl_seconds
+        )
     return model_ids
 
 
@@ -161,9 +200,17 @@ async def audit_hf_model(
 
         license_spdx = _extract_license_from_tags(tags, card)
         pipeline = data.get("pipeline_tag")
-        description = f"Hugging Face {'Space' if is_space else 'Model'}"
+        kind_label = "Space" if is_space else "Dataset" if is_dataset else "Model"
+        description = f"Hugging Face {kind_label}"
         if pipeline:
             description += f" ({pipeline})"
+
+        hw_notes, est_vram, q4_vram = _infer_hardware_notes(data, tags, canonical)
+        lower_tags = {t.lower() for t in tags}
+        is_python_ecosystem = not is_dataset and not (
+            ("gguf" in lower_tags or "webgpu" in lower_tags or "onnx" in lower_tags)
+            and not (lower_tags & {"transformers", "diffusers", "pytorch", "safetensors"})
+        )
 
         raw_data = {
             "name": canonical.split("/")[-1],
@@ -175,11 +222,15 @@ async def audit_hf_model(
             "downloads": data.get("downloads"),
             "archived": bool(data.get("disabled", False)),
             "last_updated": data.get("lastModified"),
-            "primary_language": "Python",
+            "primary_language": "Python" if is_python_ecosystem else None,
             "topics": [t for t in tags if not t.startswith(("license:", "region:", "arxiv:"))][:10],
-            "hardware_notes": _infer_hardware_notes(data, tags, canonical),
+            "hardware_notes": hw_notes,
+            "estimated_vram_gb": est_vram,
+            "quantized_vram_gb": q4_vram,
         }
-        cache.set_json("hf_audit", canonical.lower(), raw_data, ttl_seconds=settings.audit_cache_ttl_seconds)
+        cache.set_json(
+            "hf_audit", canonical.lower(), raw_data, ttl_seconds=settings.audit_cache_ttl_seconds
+        )
 
     audit = ToolCandidateAudit(
         name=str(raw_data["name"]),
@@ -195,6 +246,8 @@ async def audit_hf_model(
         primary_language=raw_data.get("primary_language"),
         topics=list(raw_data.get("topics") or []),
         hardware_notes=list(raw_data.get("hardware_notes") or []),
+        estimated_vram_gb=raw_data.get("estimated_vram_gb"),
+        quantized_vram_gb=raw_data.get("quantized_vram_gb"),
         mentioned_in_videos=list(mentioned_in_videos or []),
         compatibility=CompatibilityCheck(status="unknown", score=50.0),
     )

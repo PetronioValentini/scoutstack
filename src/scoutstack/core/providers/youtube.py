@@ -6,7 +6,7 @@ import asyncio
 import html
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -25,11 +25,14 @@ from scoutstack.core.models import (
 )
 from scoutstack.core.scoring import (
     aggregate_links,
+    build_timestamp_url,
     extract_links_from_text,
     score_video_signal,
 )
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_SHORT_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
+_YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
 
 
 def parse_video_id(url_or_id: str) -> str:
@@ -39,25 +42,24 @@ def parse_video_id(url_or_id: str) -> str:
         return candidate
 
     parsed = urlparse(candidate)
-    host = parsed.netloc.lower()
-    if host.endswith("youtu.be"):
+    host = (parsed.hostname or "").lower()
+    if host in _YOUTUBE_SHORT_HOSTS:
         seg = parsed.path.strip("/").split("/")[0]
         if _VIDEO_ID_RE.match(seg):
             return seg
-    if "youtube.com" in host:
+    if host in _YOUTUBE_HOSTS:
         qs = parse_qs(parsed.query)
         if "v" in qs and _VIDEO_ID_RE.match(qs["v"][0]):
             return qs["v"][0]
         parts = [p for p in parsed.path.split("/") if p]
-        if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live", "v"} and _VIDEO_ID_RE.match(parts[1]):
+        if (
+            len(parts) >= 2
+            and parts[0] in {"shorts", "embed", "live", "v"}
+            and _VIDEO_ID_RE.match(parts[1])
+        ):
             return parts[1]
 
     raise ValueError(f"Could not extract a valid YouTube video ID from: {url_or_id!r}")
-
-
-def build_timestamp_url(video_id: str, seconds: float) -> str:
-    """Build a clickable YouTube URL pointing to an exact second."""
-    return f"https://www.youtube.com/watch?v={video_id}&t={max(0, int(seconds))}s"
 
 
 def _format_upload_date(raw: str | None) -> tuple[str | None, datetime | None]:
@@ -70,7 +72,12 @@ def _format_upload_date(raw: str | None) -> tuple[str | None, datetime | None]:
         return None, None
 
 
-def _run_ytdlp_flat_search(query: str, fetch_count: int) -> list[dict[str, Any]]:
+def _run_ytdlp_flat_search(
+    query: str,
+    fetch_count: int,
+    *,
+    timeout_seconds: float = 15.0,
+) -> list[dict[str, Any]]:
     """Fast flat search to get video IDs and durations without fetching every page sequentially."""
     ydl_opts: dict[str, Any] = {
         "quiet": True,
@@ -78,7 +85,7 @@ def _run_ytdlp_flat_search(query: str, fetch_count: int) -> list[dict[str, Any]]
         "skip_download": True,
         "ignoreerrors": True,
         "extract_flat": "in_playlist",
-        "socket_timeout": 15,
+        "socket_timeout": max(2, int(timeout_seconds)),
         "noplaylist": True,
     }
     search_expr = f"ytsearch{fetch_count}:{query}"
@@ -90,14 +97,18 @@ def _run_ytdlp_flat_search(query: str, fetch_count: int) -> list[dict[str, Any]]
     return [entry for entry in entries if isinstance(entry, dict) and entry.get("id")]
 
 
-def _fetch_single_video_info(video_id: str) -> dict[str, Any] | None:
+def _fetch_single_video_info(
+    video_id: str,
+    *,
+    timeout_seconds: float = 15.0,
+) -> dict[str, Any] | None:
     """Fetch full metadata (description, upload_date, likes, views) for a single video."""
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "ignoreerrors": True,
-        "socket_timeout": 15,
+        "socket_timeout": max(2, int(timeout_seconds)),
     }
     url = f"https://www.youtube.com/watch?v={video_id}"
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -112,9 +123,21 @@ async def _run_ytdlp_search(
     min_duration_seconds: int,
     max_duration_seconds: int,
     max_concurrency: int,
-) -> tuple[list[dict[str, Any]], int, int]:
+    timeout_seconds: float = 15.0,
+) -> tuple[list[dict[str, Any]], int, int, list[str]]:
     """Two-phase search: flat search + duration pre-filter + parallel metadata enrichment."""
-    flat_entries = await asyncio.to_thread(_run_ytdlp_flat_search, query, fetch_count)
+    warnings: list[str] = []
+    try:
+        flat_entries = await asyncio.to_thread(
+            _run_ytdlp_flat_search,
+            query,
+            fetch_count,
+            timeout_seconds=timeout_seconds,
+        )
+    except Exception as exc:
+        warnings.append(f"YouTube search extraction failed: {exc}")
+        return [], 0, 0, warnings
+
     total_scanned = len(flat_entries)
     pre_filtered = 0
     candidate_ids: list[str] = []
@@ -124,23 +147,36 @@ async def _run_ytdlp_search(
         if not vid:
             continue
         dur = entry.get("duration")
-        if isinstance(dur, (int, float)) and (dur < min_duration_seconds or dur > max_duration_seconds):
+        if isinstance(dur, (int, float)) and (
+            dur < min_duration_seconds or dur > max_duration_seconds
+        ):
             pre_filtered += 1
             continue
         candidate_ids.append(vid)
 
     sem = asyncio.Semaphore(max(1, max_concurrency))
+    failed_count = 0
 
     async def _enrich(vid: str) -> dict[str, Any] | None:
+        nonlocal failed_count
         async with sem:
             try:
-                return await asyncio.to_thread(_fetch_single_video_info, vid)
+                return await asyncio.to_thread(
+                    _fetch_single_video_info,
+                    vid,
+                    timeout_seconds=timeout_seconds,
+                )
             except Exception:
+                failed_count += 1
                 return None
 
     enriched_raw = await asyncio.gather(*(_enrich(vid) for vid in candidate_ids))
     enriched = [item for item in enriched_raw if item is not None]
-    return enriched, total_scanned, pre_filtered
+    if failed_count > 0:
+        warnings.append(
+            f"Metadata enrichment failed for {failed_count}/{len(candidate_ids)} YouTube candidate(s)."
+        )
+    return enriched, total_scanned, pre_filtered, warnings
 
 
 async def search_youtube_radar(
@@ -169,12 +205,13 @@ async def search_youtube_radar(
 
     # Over-fetch slightly so filtering Shorts/old videos still leaves enough strong candidates
     fetch_count = min(35, max(clamped_max + 6, int(clamped_max * 1.5)))
-    raw_entries, total_scanned, filtered_out = await _run_ytdlp_search(
+    raw_entries, total_scanned, filtered_out, search_warnings = await _run_ytdlp_search(
         query,
         fetch_count,
         min_duration_seconds=min_duration_seconds,
         max_duration_seconds=max_duration_seconds,
         max_concurrency=settings.max_concurrency,
+        timeout_seconds=settings.http_timeout_seconds,
     )
 
     cutoff = datetime.now(UTC) - timedelta(days=max(1, window_days))
@@ -201,8 +238,12 @@ async def search_youtube_radar(
         title = str(entry.get("title") or "")
         description = str(entry.get("description") or "")
         channel = str(entry.get("channel") or entry.get("uploader") or "Unknown")
-        view_count = int(entry["view_count"]) if isinstance(entry.get("view_count"), (int, float)) else None
-        like_count = int(entry["like_count"]) if isinstance(entry.get("like_count"), (int, float)) else None
+        view_count = (
+            int(entry["view_count"]) if isinstance(entry.get("view_count"), (int, float)) else None
+        )
+        like_count = (
+            int(entry["like_count"]) if isinstance(entry.get("like_count"), (int, float)) else None
+        )
 
         links = extract_links_from_text(description, video_id=vid)
         signal_score, reasons = score_video_signal(
@@ -250,8 +291,9 @@ async def search_youtube_radar(
         videos=selected,
         top_links=top_links,
         cached=False,
+        warnings=search_warnings,
     )
-    if raw_entries:
+    if raw_entries and not search_warnings:
         cache.set_json(
             "yt_search",
             cache_key,
@@ -351,9 +393,19 @@ def _parse_vtt_subtitles(video_id: str, vtt_text: str) -> list[TranscriptSnippet
     return snippets
 
 
+def _pick_supported_track(tracks: list[Any]) -> dict[str, Any] | None:
+    valid = [t for t in tracks if isinstance(t, dict) and t.get("url")]
+    track = next((t for t in valid if t.get("ext") == "json3"), None)
+    if track is None:
+        track = next((t for t in valid if t.get("ext") == "vtt"), None)
+    return track
+
+
 def _fetch_transcript_via_ytdlp_sync(
     video_id: str,
     preferred_languages: list[str],
+    *,
+    timeout_seconds: float = 15.0,
 ) -> tuple[str | None, list[TranscriptSnippet]]:
     """Fallback transcript fetcher using yt-dlp subtitle metadata (json3/vtt in memory)."""
     ydl_opts: dict[str, Any] = {
@@ -362,7 +414,7 @@ def _fetch_transcript_via_ytdlp_sync(
         "skip_download": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
-        "socket_timeout": 15,
+        "socket_timeout": max(2, int(timeout_seconds)),
     }
     url = f"https://www.youtube.com/watch?v={video_id}"
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -371,38 +423,38 @@ def _fetch_transcript_via_ytdlp_sync(
         raise RuntimeError("yt-dlp returned empty video metadata.")
 
     chosen_lang: str | None = None
-    chosen_tracks: list[dict[str, Any]] = []
+    track: dict[str, Any] | None = None
     for bucket_name in ("subtitles", "automatic_captions"):
         bucket = info.get(bucket_name)
         if not isinstance(bucket, dict) or not bucket:
             continue
         for lang in preferred_languages:
-            if lang in bucket and isinstance(bucket[lang], list):
-                chosen_lang = lang
-                chosen_tracks = [t for t in bucket[lang] if isinstance(t, dict) and t.get("url")]
-                break
-        if chosen_tracks:
+            raw_tracks = bucket.get(lang)
+            if isinstance(raw_tracks, list):
+                candidate_track = _pick_supported_track(raw_tracks)
+                if candidate_track is not None:
+                    chosen_lang = lang
+                    track = candidate_track
+                    break
+        if track is not None:
             break
-        first_lang = next(iter(bucket))
-        if isinstance(bucket[first_lang], list):
-            chosen_lang = str(first_lang)
-            chosen_tracks = [t for t in bucket[first_lang] if isinstance(t, dict) and t.get("url")]
-            if chosen_tracks:
-                break
+        for fallback_lang, raw_tracks in bucket.items():
+            if isinstance(raw_tracks, list):
+                candidate_track = _pick_supported_track(raw_tracks)
+                if candidate_track is not None:
+                    chosen_lang = str(fallback_lang)
+                    track = candidate_track
+                    break
+        if track is not None:
+            break
 
-    if not chosen_tracks:
-        raise RuntimeError("No subtitle tracks available via yt-dlp.")
-
-    track = next((t for t in chosen_tracks if t.get("ext") == "json3"), None)
-    if track is None:
-        track = next((t for t in chosen_tracks if t.get("ext") == "vtt"), None)
     if track is None:
         raise RuntimeError("No supported json3/vtt subtitle track found via yt-dlp.")
 
     resp = httpx.get(
         str(track["url"]),
         headers={"User-Agent": USER_AGENT},
-        timeout=15.0,
+        timeout=max(2.0, float(timeout_seconds)),
         follow_redirects=True,
     )
     resp.raise_for_status()
@@ -501,13 +553,16 @@ async def fetch_transcripts_batch(
         url = f"https://www.youtube.com/watch?v={video_id}"
         async with semaphore:
             cached_rec = cache.get_transcript(video_id)
+            source: Literal["cache", "youtube-transcript-api", "yt-dlp", "error"]
             if cached_rec is not None:
                 all_snippets = [TranscriptSnippet.model_validate(s) for s in cached_rec["snippets"]]
                 lang = cached_rec.get("language")
-                source: Any = "cache"
+                source = "cache"
             else:
                 try:
-                    lang, all_snippets = await asyncio.to_thread(_fetch_transcript_sync, video_id, langs)
+                    lang, all_snippets = await asyncio.to_thread(
+                        _fetch_transcript_sync, video_id, langs
+                    )
                     source = "youtube-transcript-api"
                 except Exception as primary_exc:
                     try:
@@ -515,6 +570,7 @@ async def fetch_transcripts_batch(
                             _fetch_transcript_via_ytdlp_sync,
                             video_id,
                             langs,
+                            timeout_seconds=settings.http_timeout_seconds,
                         )
                         source = "yt-dlp"
                     except Exception as fallback_exc:
@@ -546,7 +602,9 @@ async def fetch_transcripts_batch(
                     digest_warning = f"Gemini pre-digestion failed (returning raw snippets): {exc}"
 
             # When Gemini digest succeeded, return fewer raw snippets to preserve agent context window
-            effective_cap = min(20, max_snippets_per_video) if digest is not None else max_snippets_per_video
+            effective_cap = (
+                min(20, max_snippets_per_video) if digest is not None else max_snippets_per_video
+            )
             trimmed = _filter_snippets(all_snippets, keyword_filter, effective_cap)
 
             return VideoTranscriptResult(

@@ -8,7 +8,7 @@ from urllib.parse import quote
 import httpx
 
 from scoutstack.core.cache import LocalCache
-from scoutstack.core.config import Settings
+from scoutstack.core.config import USER_AGENT, Settings
 from scoutstack.core.http import get_with_retry
 from scoutstack.core.models import (
     CompatibilityCheck,
@@ -43,22 +43,30 @@ async def audit_registry_package(
         return None
 
     pkg_clean = package_name.strip()
+    if not pkg_clean:
+        return None
     cache_key = f"{eco}:{pkg_clean.lower()}"
     raw_data: dict[str, Any] | None = cache.get_json("deps_dev", cache_key)
 
     if raw_data is None:
         encoded_pkg = quote(pkg_clean, safe="")
-        pkg_resp = await get_with_retry(client, f"{_DEPS_DEV_API}/systems/{eco}/packages/{encoded_pkg}")
+        headers = {"User-Agent": USER_AGENT}
+        pkg_resp = await get_with_retry(
+            client,
+            f"{_DEPS_DEV_API}/systems/{eco}/packages/{encoded_pkg}",
+            headers=headers,
+        )
         if pkg_resp.status_code == 404:
             return None
         pkg_resp.raise_for_status()
         pkg_json = pkg_resp.json()
-        versions = pkg_json.get("versions") or []
+        versions = [v for v in (pkg_json.get("versions") or []) if isinstance(v, dict)]
         if not versions:
             return None
 
         default_ver = next((v for v in versions if v.get("isDefault")), versions[-1])
-        ver_str = str(default_ver.get("versionKey", {}).get("version", ""))
+        ver_key = default_ver.get("versionKey")
+        ver_str = str(ver_key.get("version", "")) if isinstance(ver_key, dict) else ""
         published_at = default_ver.get("publishedAt")
 
         license_spdx: str | None = None
@@ -68,6 +76,7 @@ async def audit_registry_package(
             ver_resp = await get_with_retry(
                 client,
                 f"{_DEPS_DEV_API}/systems/{eco}/packages/{encoded_pkg}/versions/{encoded_ver}",
+                headers=headers,
             )
             if ver_resp.status_code == 200:
                 ver_json = ver_resp.json()
@@ -75,7 +84,11 @@ async def audit_registry_package(
                 if licenses:
                     license_spdx = ", ".join(str(x) for x in licenses)
                 for link in ver_json.get("links") or []:
-                    if isinstance(link, dict) and link.get("label") == "SOURCE_REPO" and link.get("url"):
+                    if (
+                        isinstance(link, dict)
+                        and link.get("label") == "SOURCE_REPO"
+                        and link.get("url")
+                    ):
                         source_url = str(link["url"])
                         break
 
@@ -89,7 +102,9 @@ async def audit_registry_package(
             "latest_release": ver_str or None,
             "primary_language": _SYSTEM_LANG[eco],
         }
-        cache.set_json("deps_dev", cache_key, raw_data, ttl_seconds=settings.audit_cache_ttl_seconds)
+        cache.set_json(
+            "deps_dev", cache_key, raw_data, ttl_seconds=settings.audit_cache_ttl_seconds
+        )
 
     audit = ToolCandidateAudit(
         name=str(raw_data["name"]),

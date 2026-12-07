@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -32,19 +34,30 @@ jobs:
         run: |
           uv sync --frozen --python 3.12
           uv run --python 3.12 ruff check .
+          uv run --python 3.12 ruff format --check .
           uv run --python 3.12 mypy
           uv run --python 3.12 pytest -v
+
+      - name: Verify release tag matches package version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          uv run --python 3.12 python -c "import os, scoutstack; tag = os.environ['RELEASE_TAG'].lstrip('v'); assert tag == scoutstack.__version__, f'Tag {tag!r} != __version__ {scoutstack.__version__!r}'; print('Tag verified:', tag)"
 
       - name: Build sdist and wheel
         run: uv build
 
-      - name: Smoke test built wheel in isolated venv
+      - name: Smoke test built wheel and sdist in isolated venvs
         run: |
-          uv venv /tmp/scoutstack-release-smoke --python 3.12
-          uv pip install --python /tmp/scoutstack-release-smoke/bin/python dist/*.whl
-          /tmp/scoutstack-release-smoke/bin/scoutstack --version
-          /tmp/scoutstack-release-smoke/bin/scoutstack doctor --no-gpu --json
-          /tmp/scoutstack-release-smoke/bin/python -c "from scoutstack.server import _resolve_skills_dir; d = _resolve_skills_dir(); assert 'site-packages' in str(d); assert (d / 'scoutstack-radar' / 'SKILL.md').is_file(); assert (d / 'scoutstack-architect' / 'SKILL.md').is_file()"
+          uv venv /tmp/scoutstack-release-wheel --python 3.12
+          uv pip install --python /tmp/scoutstack-release-wheel/bin/python dist/*.whl
+          /tmp/scoutstack-release-wheel/bin/scoutstack --version
+          /tmp/scoutstack-release-wheel/bin/scoutstack doctor --no-gpu --json
+          /tmp/scoutstack-release-wheel/bin/python -c "from scoutstack.server import _resolve_skills_dir; d = _resolve_skills_dir(); assert 'site-packages' in str(d); assert (d / 'scoutstack-radar' / 'SKILL.md').is_file(); assert (d / 'scoutstack-architect' / 'SKILL.md').is_file()"
+          uv venv /tmp/scoutstack-release-sdist --python 3.12
+          uv pip install --python /tmp/scoutstack-release-sdist/bin/python dist/*.tar.gz
+          /tmp/scoutstack-release-sdist/bin/scoutstack --version
 
       - name: Publish to PyPI via Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1

@@ -31,6 +31,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
@@ -70,6 +71,13 @@ packages = ["src/scoutstack"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skills" = "scoutstack/skills"
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/assets",
+    "/.github",
+    "/uv.lock",
+]
 
 [tool.mypy]
 python_version = "3.11"

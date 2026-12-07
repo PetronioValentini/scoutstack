@@ -3,7 +3,7 @@
 [![CI](https://github.com/PetronioValentini/scoutstack/actions/workflows/ci.yml/badge.svg)](https://github.com/PetronioValentini/scoutstack/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/scoutstack.svg)](https://pypi.org/project/scoutstack/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/PetronioValentini/scoutstack/blob/main/LICENSE)
 [![FastMCP 4](https://img.shields.io/badge/FastMCP-4.2%2B-0f172a)](https://gofastmcp.com/)
 <!-- Uncomment once your Buy Me a Coffee page is live:
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/YOUR_HANDLE)
@@ -15,7 +15,7 @@
 
 Built with **Python**, **FastMCP 4.2+** (*Skills over MCP* + *MCP 2.0 Background Tasks*), and distributed for local **zero-API-key** execution via **`uvx`**.
 
-![ScoutStack terminal demo](assets/demo.gif)
+![ScoutStack terminal demo](https://raw.githubusercontent.com/PetronioValentini/scoutstack/main/assets/demo.gif)
 
 ---
 
@@ -195,9 +195,9 @@ uv run scoutstack doctor
 
 ## Contributing, Security & Support
 
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, quality gates, and anti-anchoring guidelines.
-- **Security:** See [SECURITY.md](SECURITY.md) for our threat model and vulnerability disclosure policy.
-- **Changelog:** See [CHANGELOG.md](CHANGELOG.md).
+- **Contributing:** See [CONTRIBUTING.md](https://github.com/PetronioValentini/scoutstack/blob/main/CONTRIBUTING.md) for dev setup, quality gates, and anti-anchoring guidelines.
+- **Security:** See [SECURITY.md](https://github.com/PetronioValentini/scoutstack/blob/main/SECURITY.md) for our threat model and vulnerability disclosure policy.
+- **Changelog:** See [CHANGELOG.md](https://github.com/PetronioValentini/scoutstack/blob/main/CHANGELOG.md).
 - **Support ScoutStack:** If ScoutStack saves you hours of research, starring the repository helps others discover it!
 <!-- Uncomment once your Buy Me a Coffee page is live:
   You can also support ongoing maintenance via [Buy Me a Coffee](https://buymeacoffee.com/YOUR_HANDLE).
@@ -205,4 +205,4 @@ uv run scoutstack doctor
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/PetronioValentini/scoutstack/blob/main/LICENSE).

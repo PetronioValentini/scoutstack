@@ -201,19 +201,38 @@ class ScoutStackService:
             if value and value.lower() not in {x.lower() for x in bucket}:
                 bucket.append(value)
 
+        warnings: list[str] = []
+        seen_pkgs: set[tuple[str, str]] = set()
+
         for raw in github_repos or []:
             _add_unique(gh_targets, normalize_github_repo_id(raw))
         for raw in hf_models or []:
             _add_unique(hf_targets, normalize_hf_id(raw))
         for raw in packages or []:
-            if ":" in raw:
-                eco, pkg = raw.split(":", 1)
-                pkg_targets.append((eco.strip().lower(), pkg.strip()))
-
-        warnings: list[str] = []
+            if ":" not in raw:
+                warnings.append(
+                    f"Ignoring malformed package spec {raw!r} (expected '<ecosystem>:<package>')."
+                )
+                continue
+            eco_raw, pkg_raw = raw.split(":", 1)
+            eco = eco_raw.strip().lower()
+            pkg = pkg_raw.strip()
+            if not eco or not pkg:
+                warnings.append(
+                    f"Ignoring malformed package spec {raw!r} (empty ecosystem or package name)."
+                )
+                continue
+            pkg_key = (eco, pkg.lower())
+            if pkg_key not in seen_pkgs:
+                seen_pkgs.add(pkg_key)
+                pkg_targets.append((eco, pkg))
 
         def _record_error(source_label: str, exc: BaseException) -> None:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {403, 429}:
+                is_rate_limit = (
+                    exc.response.status_code == 429
+                    or exc.response.headers.get("x-ratelimit-remaining") == "0"
+                )
                 hint = (
                     " Set GITHUB_TOKEN to raise GitHub limit from 60 to 5,000 req/h."
                     if "github" in source_label.lower()
@@ -221,7 +240,10 @@ class ScoutStackService:
                     if "hugging" in source_label.lower()
                     else ""
                 )
-                msg = f"{source_label} rate limit reached (HTTP {exc.response.status_code}).{hint}"
+                reason = (
+                    "rate limit reached" if is_rate_limit else "access denied or rate limit reached"
+                )
+                msg = f"{source_label} {reason} (HTTP {exc.response.status_code}).{hint}"
             else:
                 msg = f"{source_label} failed: {exc}"
             if msg not in warnings:
@@ -233,11 +255,21 @@ class ScoutStackService:
             discovery_coros = []
             if query and include_github_search:
                 discovery_coros.append(
-                    ("github", search_github_repositories(query, settings=self.settings, cache=self.cache, client=client, limit=8))
+                    (
+                        "github",
+                        search_github_repositories(
+                            query, settings=self.settings, cache=self.cache, client=client, limit=8
+                        ),
+                    )
                 )
             if query and include_hf_search:
                 discovery_coros.append(
-                    ("hf", search_hf_models(query, settings=self.settings, cache=self.cache, client=client, limit=6))
+                    (
+                        "hf",
+                        search_hf_models(
+                            query, settings=self.settings, cache=self.cache, client=client, limit=6
+                        ),
+                    )
                 )
 
             if discovery_coros:
