@@ -1,33 +1,50 @@
 # Charmbracelet VHS tape to generate a crisp terminal demo GIF for README.md.
-# Install VHS (https://github.com/charmbracelet/vhs) and run:
-#   vhs assets/demo.tape
+# Run from the repository root with VHS (`vhs assets/demo.tape`) when `uv` is on PATH.
 
 Output assets/demo.gif
 
 Set Shell "bash"
 Set FontSize 15
 Set Width 1100
-Set Height 640
-Set Padding 20
+Set Height 650
+Set Padding 22
+Set Margin 10
+Set MarginFill "#181825"
+Set BorderRadius 10
+Set WindowBar Colorful
 Set Theme "Catppuccin Mocha"
-Set TypingSpeed 40ms
+Set TypingSpeed 35ms
+Set Framerate 24
 
-Type "# 1. Check detected hardware, workspace profile & optional upgrades"
+# Warm up uvx scoutstack and prepare a clean sample workspace off-camera
+Hide
+Type `rm -rf /tmp/my-project && mkdir -p /tmp/my-project && cp pyproject.toml /tmp/my-project/pyproject.toml && cd /tmp/my-project`
 Enter
+Type `uvx scoutstack --version >/dev/null 2>&1 && printf 'SCOUT''STACK_OK\n'`
+Enter
+Wait+Screen@90s /SCOUTSTACK_OK/
+Type `export PS1='\[\e[1;36m\]~/my-project\[\e[0m\] \[\e[1;32m\]$\[\e[0m\] ' && clear`
+Enter
+Sleep 1s
+Show
+
 Sleep 600ms
-
-Type "uv run scoutstack doctor"
+Type "# 1. Inspect local stack, hardware, bundled skills & optional upgrades"
 Enter
+Sleep 400ms
+Type "uvx scoutstack doctor"
+Enter
+Wait+Screen@30s /HF_TOKEN/
 Sleep 3s
 
 Type "# 2. Install bundled Agent Skills (scoutstack-radar + scoutstack-architect)"
 Enter
-Sleep 600ms
-
-Type "uv run scoutstack install-skills --target agents"
+Sleep 400ms
+Type "uvx scoutstack install-skills --target all"
 Enter
-Sleep 2.5s
+Wait+Screen@30s /\.agents\/skills\/scoutstack-radar/
+Sleep 3.5s
 
-Type "# 3. Ready to plug into Claude Code, Cursor, Antigravity, or Codex via uvx!"
+Type "# 3. Plug 'uvx scoutstack' into Claude Code, Cursor, Antigravity, or Codex!"
 Enter
-Sleep 2s
+Sleep 3s

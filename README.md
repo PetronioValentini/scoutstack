@@ -15,6 +15,8 @@
 
 Built with **Python**, **FastMCP 4.2+** (*Skills over MCP* + *MCP 2.0 Background Tasks*), and distributed for local **zero-API-key** execution via **`uvx`**.
 
+![ScoutStack terminal demo](assets/demo.gif)
+
 ---
 
 ## Quick Start (Zero API Key)
