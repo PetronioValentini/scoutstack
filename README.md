@@ -191,12 +191,6 @@ uv build --wheel
 uv run scoutstack doctor
 ```
 
-To record a terminal demo GIF from the included [Charmbracelet VHS](https://github.com/charmbracelet/vhs) script (`assets/demo.tape`):
-
-```bash
-vhs assets/demo.tape
-```
-
 ---
 
 ## Contributing, Security & Support
