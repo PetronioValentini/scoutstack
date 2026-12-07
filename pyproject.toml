@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "scoutstack"
-version = "0.2.0"
+version = "0.2.1"
 description = "Project-aware open-source tool discovery & compatibility radar MCP server + Skill for coding agents."
 readme = "README.md"
 license = { text = "MIT" }

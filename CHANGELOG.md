@@ -4,6 +4,21 @@ All notable changes to **ScoutStack** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-07
+
+### Added
+- **Terminal Demo GIF:** Embedded crisp VHS terminal demo (`assets/demo.gif`) in `README.md` with PyPI-ready absolute GitHub asset and documentation links.
+- **Apple Silicon Unified Memory Budgeting:** Evaluates model VRAM requirements against an effective unified-memory budget (`~70%` of system RAM) on Apple Silicon instead of bypassing memory checks.
+- **Structured VRAM Contract:** Added `estimated_vram_gb` and `quantized_vram_gb` fields to `ToolCandidateAudit` (with distinct FP8 vs. 4-bit multipliers) and typed `DoctorReport` models for `scoutstack doctor`.
+- **Lean PyPI sdist & Python 3.14 Support:** Excluded `assets/`, `.github/`, and `uv.lock` from sdist archives and added `Python :: 3.14` classifier.
+
+### Security & Fixes
+- **Windows CWD Binary Hijack Mitigation (CWE-427):** Sanitized `PATH` resolution in `probe_installed_tools`, capped `probe_tools` at 20, preserved POSIX case sensitivity, and restricted `--version` execution to a safe CLI allowlist.
+- **Strict Input & Output Sanitization:** Enforced exact YouTube hostname allowlists, rejected `.`/`..` path segments in GitHub/Hugging Face normalizers, bounded raw GitHub manifest/README downloads to 64 KB via streaming, escaped Markdown/Mermaid URLs and empty edge labels, and added case-insensitive `</untrusted_transcript>` escaping + visual prompt-injection rules in `GeminiAnalyzer`.
+- **Compatibility, Cache & Resilience Fixes:** Enforced expiry filtering inside FTS5 transcript search, fixed Python patch-range (`>=3.11.5`) and Node hyphen/`!=` range overlap checks, guarded optional GitHub `/releases/latest` calls and Gemini `None` responses, added `threading.Lock` around lazy Gemini client init, and passed `version=__version__` to `FastMCP`.
+- **Windows Console & CLI Polish:** Removed production `assert` statements, added UTF-8 BOM + `UnicodeDecodeError` handling for manifests, fixed Windows `cp437`/`cp850` console output, fixed `install-skills --force` status reporting, and added clean `stderr` error handling.
+- **CI/CD Supply-Chain Hardening:** Scoped minimal `permissions: { contents: read }`, `persist-credentials: false`, `ruff format --check .`, release-tag version verification, and sdist smoke tests.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
